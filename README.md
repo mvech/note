@@ -30,16 +30,13 @@ flowchart LR
   BFF --> DOC[Document Service]
   BFF --> KB[Knowledge Service]
   BFF --> SYNC[Sync Service]
+  BFF --> ASYNC[In-Process Async Runner]
 
   SYNC --> CLOUD[Google Drive API / OneDrive API]
   DOC --> PG[(Postgres)]
   KB --> PG
   KB --> VEC[(pgvector)]
-  DOC --> OBJ[(Object Storage)]
-
-  SYNC --> Q[Queue]
-  KB --> Q
-  DOC --> Q
+  DOC --> FS[(Local Filesystem Storage)]
 ```
 
 ## Core Services
@@ -52,14 +49,12 @@ flowchart LR
   - API gateway/BFF.
   - Auth/session handling.
   - Coordinates document, sync, and knowledge operations.
-- `workers` (TypeScript):
-  - Background jobs for sync, chunking, embedding, summarization.
+- `in-process async runner` (TypeScript, within API for v1):
+  - Lightweight background tasks for sync, chunking, embedding, summarization.
 - `postgres`:
   - System of record + `pgvector` extension.
-- `redis`:
-  - Queue backend.
-- `object storage` (S3-compatible):
-  - Raw source snapshots and artifacts.
+- `local filesystem storage`:
+  - Raw source snapshots and artifacts under `./data`.
 
 ## Data Model (Minimum)
 
@@ -116,7 +111,7 @@ flowchart LR
 ├── apps/
 │   ├── frontend/           # React + TypeScript
 │   ├── api/                # TypeScript BFF/API
-│   └── workers/            # TypeScript background jobs
+│   └── workers/            # Optional local worker process (no Redis required)
 ├── packages/
 │   ├── shared-types/       # shared TS types/contracts
 │   ├── eslint-config/
@@ -135,10 +130,8 @@ Use a single `docker-compose.yml` for local development:
 
 - `frontend`: React dev server.
 - `api`: TypeScript API server.
-- `workers`: queue consumers.
 - `postgres`: with `pgvector`.
-- `redis`: queue broker.
-- `minio` (optional): S3-compatible storage for local artifacts.
+- Local file artifacts are stored under `./data` on disk.
 
 All services run in containers so local, CI, and teammate environments are consistent.
 
@@ -157,11 +150,11 @@ Create `.env` from `.env.example` and set at least:
 GOOGLE_CLIENT_ID=...
 GOOGLE_CLIENT_SECRET=...
 SESSION_SECRET=...
-DATABASE_URL=postgres://postgres:postgres@postgres:5432/docwiz
-REDIS_URL=redis://redis:6379
-S3_ENDPOINT=http://minio:9000
-S3_ACCESS_KEY=minio
-S3_SECRET_KEY=minio123
+POSTGRES_DB=docwiz
+POSTGRES_USER=postgres
+POSTGRES_PASSWORD=...
+DATABASE_URL=postgres://postgres:...@postgres:5432/docwiz
+LOCAL_STORAGE_PATH=/workspace/data
 LLM_API_KEY=...
 ```
 
@@ -192,7 +185,7 @@ Required feedback loop gates:
 
 1. Type checking.
 2. Unit tests.
-3. Integration tests (API + DB + queue).
+3. Integration tests (API + DB).
 4. End-to-end smoke tests (UI + API happy path).
 5. Lint/format checks.
 
@@ -217,7 +210,7 @@ Expected `dev-check.sh` behavior:
 
 1. Fail fast on first error.
 2. Run typecheck/lint/unit tests for all TS packages.
-3. Run API integration tests against dockerized Postgres/Redis.
+3. Run API integration tests against dockerized Postgres.
 4. Run frontend e2e smoke test against running stack.
 5. Exit non-zero on any failure.
 
@@ -260,4 +253,3 @@ CI gate should mirror local checks exactly (`./scripts/ci-check.sh`) to avoid "w
 6. AI draft edit + diff approval.
 7. Publish-back + conflict handling.
 8. Add OneDrive connector via same sync interface.
-
