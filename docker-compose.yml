@@ -1,0 +1,56 @@
+services:
+  frontend:
+    build:
+      context: .
+      dockerfile: apps/frontend/Dockerfile
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      - frontend_node_modules:/workspace/node_modules
+    command: sh -c "npm install && npm run dev --workspace @docwiz/frontend"
+    environment:
+      - VITE_API_BASE_URL=http://localhost:14000
+    ports:
+      - "13000:3000"
+    depends_on:
+      - api
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      - api_node_modules:/workspace/node_modules
+    command: sh -c "npm install && npm run dev --workspace @docwiz/api"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - DATABASE_URL=${DATABASE_URL}
+      - LOCAL_STORAGE_PATH=${LOCAL_STORAGE_PATH}
+      - API_PORT=${API_PORT}
+    ports:
+      - "14000:4000"
+    depends_on:
+      - postgres
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "15432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+volumes:
+  postgres_data:
+  frontend_node_modules:
+  api_node_modules:
