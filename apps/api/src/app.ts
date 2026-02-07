@@ -3,11 +3,14 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import type { HealthResponse } from '@docwiz/shared-types';
+import { EntryMetadataStore, type EntryMetadata } from './entry-metadata-store.js';
 
 const entryRecordSchema = z.object({
   id: z.string(),
   title: z.string(),
   filename: z.string(),
+  relativePath: z.string(),
+  folder: z.string(),
   updatedAt: z.string()
 });
 
@@ -18,11 +21,30 @@ const createEntryBodySchema = z.object({
   content: z.string().trim().min(1)
 });
 
+const updateEntryBodySchema = z.object({
+  title: z.string().trim().min(1).max(160),
+  content: z.string().trim().min(1)
+});
+
 const createEntryResponseSchema = z.object({
   id: z.string(),
   filename: z.string(),
   path: z.string()
 });
+
+const entryDetailResponseSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  filename: z.string(),
+  relativePath: z.string(),
+  folder: z.string(),
+  updatedAt: z.string(),
+  content: z.string()
+});
+
+function toEntryTitle(markdown: string, fallback: string) {
+  return markdown.split('\n')[0]?.replace(/^#\s+/, '').trim() || fallback;
+}
 
 function toSlug(title: string) {
   const slug = title
@@ -36,6 +58,15 @@ function toMarkdown(title: string, content: string) {
   return `# ${title}\n\n${content.trim()}\n`;
 }
 
+function toRelativePath(filePath: string, kbDir: string) {
+  return path.relative(kbDir, filePath).split(path.sep).join('/');
+}
+
+function toFolder(relativePath: string) {
+  const dir = path.posix.dirname(relativePath);
+  return dir === '.' ? 'root' : dir;
+}
+
 async function ensureKnowledgeBaseDir(rootStoragePath: string) {
   const kbDir = path.join(rootStoragePath, 'knowledge-base');
   await fs.mkdir(kbDir, { recursive: true });
@@ -44,12 +75,28 @@ async function ensureKnowledgeBaseDir(rootStoragePath: string) {
 
 type BuildAppOptions = {
   storagePath?: string;
+  metadataDatabaseUrl?: string | null;
 };
 
 export function buildApp(options: BuildAppOptions = {}) {
   const rootStoragePath = options.storagePath ?? process.env.LOCAL_STORAGE_PATH ?? '/workspace/data';
+  const metadataDatabaseUrl =
+    options.metadataDatabaseUrl === undefined ? process.env.DATABASE_URL : options.metadataDatabaseUrl;
   const allowedOrigin = process.env.FRONTEND_ORIGIN ?? 'http://localhost:13000';
   const app = Fastify({ logger: true });
+  const metadataStore = metadataDatabaseUrl ? new EntryMetadataStore(metadataDatabaseUrl) : null;
+
+  async function syncMetadata(entry: EntryMetadata) {
+    if (!metadataStore) {
+      return;
+    }
+
+    try {
+      await metadataStore.upsert(entry);
+    } catch (error) {
+      app.log.error({ error }, 'Could not persist entry metadata');
+    }
+  }
 
   app.addHook('onRequest', async (request, reply) => {
     reply.header('Access-Control-Allow-Origin', allowedOrigin);
@@ -80,18 +127,78 @@ export function buildApp(options: BuildAppOptions = {}) {
         const fullPath = path.join(kbDir, file.name);
         const content = await fs.readFile(fullPath, 'utf8');
         const stats = await fs.stat(fullPath);
-        const firstLine = content.split('\n')[0]?.replace(/^#\s+/, '').trim() || file.name;
+        const firstLine = toEntryTitle(content, file.name);
+        const relativePath = toRelativePath(fullPath, kbDir);
         return {
           id: file.name,
           title: firstLine,
           filename: file.name,
+          relativePath,
+          folder: toFolder(relativePath),
           updatedAt: stats.mtime.toISOString()
         };
       })
     );
 
     entries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    await Promise.all(entries.map((entry) => syncMetadata(entry)));
     return listEntriesResponseSchema.parse(entries);
+  });
+
+  app.get('/entries/metadata', async (request, reply) => {
+    if (!metadataStore) {
+      return reply.status(503).send({ error: 'Metadata store unavailable' });
+    }
+
+    const metadata = await metadataStore.list();
+    return listEntriesResponseSchema.parse(metadata);
+  });
+
+  app.get('/entries/:id', async (request, reply) => {
+    const paramsSchema = z.object({
+      id: z.string().min(1)
+    });
+    const parsedParams = paramsSchema.safeParse(request.params);
+    if (!parsedParams.success) {
+      return reply.status(400).send({ error: 'Invalid entry id' });
+    }
+
+    const entryId = path.basename(parsedParams.data.id);
+    if (!entryId.endsWith('.md')) {
+      return reply.status(400).send({ error: 'Only markdown entries are supported' });
+    }
+
+    const kbDir = await ensureKnowledgeBaseDir(rootStoragePath);
+    const fullPath = path.join(kbDir, entryId);
+
+    try {
+      const content = await fs.readFile(fullPath, 'utf8');
+      const stats = await fs.stat(fullPath);
+      const relativePath = toRelativePath(fullPath, kbDir);
+      const detail = entryDetailResponseSchema.parse({
+        id: entryId,
+        title: toEntryTitle(content, entryId),
+        filename: entryId,
+        relativePath,
+        folder: toFolder(relativePath),
+        updatedAt: stats.mtime.toISOString(),
+        content
+      });
+      await syncMetadata({
+        id: detail.id,
+        title: detail.title,
+        filename: detail.filename,
+        relativePath: detail.relativePath,
+        folder: detail.folder,
+        updatedAt: detail.updatedAt
+      });
+      return detail;
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return reply.status(404).send({ error: 'Entry not found' });
+      }
+      throw error;
+    }
   });
 
   app.post('/entries', async (request, reply) => {
@@ -106,12 +213,84 @@ export function buildApp(options: BuildAppOptions = {}) {
     const fullPath = path.join(kbDir, filename);
     const markdown = toMarkdown(parsedBody.data.title, parsedBody.data.content);
     await fs.writeFile(fullPath, markdown, 'utf8');
+    const stats = await fs.stat(fullPath);
+    const relativePath = toRelativePath(fullPath, kbDir);
+    await syncMetadata({
+      id: filename,
+      title: parsedBody.data.title,
+      filename,
+      relativePath,
+      folder: toFolder(relativePath),
+      updatedAt: stats.mtime.toISOString()
+    });
 
     return createEntryResponseSchema.parse({
       id: filename,
       filename,
       path: fullPath
     });
+  });
+
+  app.put('/entries/:id', async (request, reply) => {
+    const paramsSchema = z.object({
+      id: z.string().min(1)
+    });
+    const parsedParams = paramsSchema.safeParse(request.params);
+    if (!parsedParams.success) {
+      return reply.status(400).send({ error: 'Invalid entry id' });
+    }
+
+    const parsedBody = updateEntryBodySchema.safeParse(request.body);
+    if (!parsedBody.success) {
+      return reply.status(400).send({ error: 'Invalid entry payload' });
+    }
+
+    const entryId = path.basename(parsedParams.data.id);
+    if (!entryId.endsWith('.md')) {
+      return reply.status(400).send({ error: 'Only markdown entries are supported' });
+    }
+
+    const kbDir = await ensureKnowledgeBaseDir(rootStoragePath);
+    const fullPath = path.join(kbDir, entryId);
+
+    try {
+      await fs.stat(fullPath);
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return reply.status(404).send({ error: 'Entry not found' });
+      }
+      throw error;
+    }
+
+    const markdown = toMarkdown(parsedBody.data.title, parsedBody.data.content);
+    await fs.writeFile(fullPath, markdown, 'utf8');
+    const stats = await fs.stat(fullPath);
+    const relativePath = toRelativePath(fullPath, kbDir);
+
+    const detail = entryDetailResponseSchema.parse({
+      id: entryId,
+      title: parsedBody.data.title,
+      filename: entryId,
+      relativePath,
+      folder: toFolder(relativePath),
+      updatedAt: stats.mtime.toISOString(),
+      content: markdown
+    });
+    await syncMetadata({
+      id: detail.id,
+      title: detail.title,
+      filename: detail.filename,
+      relativePath: detail.relativePath,
+      folder: detail.folder,
+      updatedAt: detail.updatedAt
+    });
+    return detail;
+  });
+
+  app.addHook('onClose', async () => {
+    if (metadataStore) {
+      await metadataStore.close();
+    }
   });
 
   return app;
