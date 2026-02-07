@@ -123,6 +123,8 @@ export function App() {
   const [editContent, setEditContent] = useState('');
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [editMessage, setEditMessage] = useState('');
+  const [uploadMessage, setUploadMessage] = useState('');
+  const [isUploading, setIsUploading] = useState(false);
 
   const entriesByFolder = entries.reduce<Record<string, Entry[]>>((acc, entry) => {
     if (!acc[entry.folder]) {
@@ -190,6 +192,43 @@ export function App() {
       setEditMessage('Could not save changes.');
     } finally {
       setIsSavingEdit(false);
+    }
+  }
+
+  async function onUploadFiles(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const input = form.elements.namedItem('markdownFiles') as HTMLInputElement | null;
+    const files = input?.files;
+    if (!files || files.length === 0) {
+      setUploadMessage('Select one or more markdown files.');
+      return;
+    }
+
+    setIsUploading(true);
+    setUploadMessage('');
+    try {
+      const formData = new FormData();
+      for (const file of Array.from(files)) {
+        formData.append('files', file, file.name);
+      }
+
+      const response = await fetch(`${apiBaseUrl}/entries/upload`, {
+        method: 'POST',
+        body: formData
+      });
+      if (!response.ok) {
+        throw new Error('Upload failed');
+      }
+
+      const uploaded = (await response.json()) as Array<{ filename: string }>;
+      setUploadMessage(`Uploaded ${uploaded.length} file(s).`);
+      input.value = '';
+      await loadEntries();
+    } catch {
+      setUploadMessage('Upload failed. Ensure files are .md and under 2MB.');
+    } finally {
+      setIsUploading(false);
     }
   }
 
@@ -308,6 +347,13 @@ export function App() {
 
       <section className="card">
         <h2>Workspace Files</h2>
+        <form className="upload-form" onSubmit={onUploadFiles}>
+          <input name="markdownFiles" type="file" accept=".md,text/markdown" multiple />
+          <button type="submit" disabled={isUploading}>
+            {isUploading ? 'Uploading...' : 'Upload .md'}
+          </button>
+          {uploadMessage ? <p className="message">{uploadMessage}</p> : null}
+        </form>
         {entries.length === 0 ? <p>No entries yet.</p> : null}
         {folderNames.map((folderName) => (
           <section key={folderName} className="folder-group">

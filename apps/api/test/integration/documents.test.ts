@@ -91,3 +91,42 @@ test(
     await app.close();
   }
 );
+
+test('POST /entries/upload imports markdown files into workspace', async () => {
+  const tempStorage = await fs.mkdtemp(path.join(os.tmpdir(), 'docwiz-api-upload-'));
+  const app = buildApp({ storagePath: tempStorage, metadataDatabaseUrl: null });
+  const boundary = '----docwiz-boundary';
+  const payload = [
+    `--${boundary}`,
+    'Content-Disposition: form-data; name="files"; filename="upload-note.md"',
+    'Content-Type: text/markdown',
+    '',
+    '# Upload Note',
+    '',
+    'Uploaded from test.',
+    `--${boundary}--`,
+    ''
+  ].join('\r\n');
+
+  const uploadResponse = await app.inject({
+    method: 'POST',
+    url: '/entries/upload',
+    payload,
+    headers: {
+      'content-type': `multipart/form-data; boundary=${boundary}`
+    }
+  });
+
+  assert.equal(uploadResponse.statusCode, 200);
+  const uploaded = uploadResponse.json() as Array<{ title: string; filename: string }>;
+  assert.equal(uploaded.length, 1);
+  assert.equal(uploaded[0]?.title, 'Upload Note');
+  assert.ok(uploaded[0]?.filename.endsWith('.md'));
+
+  const listResponse = await app.inject({ method: 'GET', url: '/entries' });
+  assert.equal(listResponse.statusCode, 200);
+  const entries = listResponse.json() as Array<{ title: string }>;
+  assert.ok(entries.some((entry) => entry.title === 'Upload Note'));
+
+  await app.close();
+});

@@ -1,4 +1,5 @@
 import Fastify from 'fastify';
+import multipart from '@fastify/multipart';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
@@ -32,6 +33,8 @@ const createEntryResponseSchema = z.object({
   path: z.string()
 });
 
+const uploadEntriesResponseSchema = z.array(entryRecordSchema);
+
 const entryDetailResponseSchema = z.object({
   id: z.string(),
   title: z.string(),
@@ -56,6 +59,38 @@ function toSlug(title: string) {
 
 function toMarkdown(title: string, content: string) {
   return `# ${title}\n\n${content.trim()}\n`;
+}
+
+function sanitizeMarkdownFilename(filename: string) {
+  const base = path.basename(filename).replace(/\s+/g, '-').replace(/[^a-zA-Z0-9._-]/g, '');
+  if (!base.toLowerCase().endsWith('.md')) {
+    return null;
+  }
+  return base;
+}
+
+async function resolveUniqueFilePath(kbDir: string, desiredFilename: string) {
+  const extension = path.extname(desiredFilename);
+  const nameWithoutExtension = path.basename(desiredFilename, extension);
+  let candidate = desiredFilename;
+  let index = 1;
+  let searching = true;
+  while (searching) {
+    const fullPath = path.join(kbDir, candidate);
+    try {
+      await fs.stat(fullPath);
+      candidate = `${nameWithoutExtension}-${index}${extension}`;
+      index += 1;
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        searching = false;
+        return fullPath;
+      }
+      throw error;
+    }
+  }
+
+  throw new Error('Could not resolve a unique markdown filename');
 }
 
 function toRelativePath(filePath: string, kbDir: string) {
@@ -85,6 +120,12 @@ export function buildApp(options: BuildAppOptions = {}) {
   const allowedOrigin = process.env.FRONTEND_ORIGIN ?? 'http://localhost:13000';
   const app = Fastify({ logger: true });
   const metadataStore = metadataDatabaseUrl ? new EntryMetadataStore(metadataDatabaseUrl) : null;
+  app.register(multipart, {
+    limits: {
+      fileSize: 2 * 1024 * 1024,
+      files: 20
+    }
+  });
 
   async function syncMetadata(entry: EntryMetadata) {
     if (!metadataStore) {
@@ -229,6 +270,54 @@ export function buildApp(options: BuildAppOptions = {}) {
       filename,
       path: fullPath
     });
+  });
+
+  app.post('/entries/upload', async (request, reply) => {
+    const kbDir = await ensureKnowledgeBaseDir(rootStoragePath);
+    const uploadedEntries: EntryMetadata[] = [];
+    const requestWithMultipart = request as {
+      parts: () => AsyncIterableIterator<{
+        type: string;
+        filename: string;
+        toBuffer: () => Promise<Buffer>;
+      }>;
+    };
+
+    for await (const part of requestWithMultipart.parts()) {
+      if (part.type !== 'file') {
+        continue;
+      }
+
+      const safeFilename = sanitizeMarkdownFilename(part.filename);
+      if (!safeFilename) {
+        return reply.status(400).send({ error: `Only .md files are allowed (received: ${part.filename})` });
+      }
+
+      const buffer = await part.toBuffer();
+      const markdown = buffer.toString('utf8');
+      const resolvedPath = await resolveUniqueFilePath(kbDir, safeFilename);
+      await fs.writeFile(resolvedPath, markdown, 'utf8');
+      const stats = await fs.stat(resolvedPath);
+      const filename = path.basename(resolvedPath);
+      const relativePath = toRelativePath(resolvedPath, kbDir);
+      const entry = {
+        id: filename,
+        title: toEntryTitle(markdown, filename),
+        filename,
+        relativePath,
+        folder: toFolder(relativePath),
+        updatedAt: stats.mtime.toISOString()
+      };
+      await syncMetadata(entry);
+      uploadedEntries.push(entry);
+    }
+
+    if (uploadedEntries.length === 0) {
+      return reply.status(400).send({ error: 'No markdown files were uploaded' });
+    }
+
+    uploadedEntries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return uploadEntriesResponseSchema.parse(uploadedEntries);
   });
 
   app.put('/entries/:id', async (request, reply) => {
