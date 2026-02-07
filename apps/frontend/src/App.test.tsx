@@ -148,4 +148,45 @@ describe('App', () => {
     expect(await screen.findByRole('heading', { name: 'Updated Entry' })).toBeInTheDocument();
   });
 
+  it('uploads markdown files into workspace', async () => {
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url.endsWith('/entries') && (!init || init.method === undefined)) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => []
+        });
+      }
+      if (url.endsWith('/entries/upload') && init?.method === 'POST') {
+        return Promise.resolve({
+          ok: true,
+          json: async () => [
+            {
+              id: 'upload-note.md',
+              title: 'Upload Note',
+              filename: 'upload-note.md',
+              relativePath: 'upload-note.md',
+              folder: 'root',
+              updatedAt: '2026-02-06T00:00:00.000Z'
+            }
+          ]
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({ status: 'ok', service: 'docwiz-api' })
+      });
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+    const input = document.querySelector('input[name="markdownFiles"]') as HTMLInputElement | null;
+    expect(input).not.toBeNull();
+    const file = new File(['# Upload Note\n\nBody'], 'upload-note.md', { type: 'text/markdown' });
+    fireEvent.change(input as HTMLInputElement, { target: { files: [file] } });
+    fireEvent.click(screen.getByRole('button', { name: 'Upload .md' }));
+
+    expect(await screen.findByText('Uploaded 1 file(s).')).toBeInTheDocument();
+  });
+
 });
