@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactElement } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactElement } from 'react';
 
 type Health = {
   status: string;
@@ -108,23 +108,36 @@ function renderMarkdown(markdown: string) {
   return nodes;
 }
 
+function toEntryPayload(markdown: string) {
+  const normalized = markdown.replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  const headingIndex = lines.findIndex((line) => /^#\s+.+/.test(line.trim()));
+
+  const title = headingIndex >= 0 ? lines[headingIndex].trim().replace(/^#\s+/, '').trim() : 'Untitled';
+  const bodyLines = headingIndex >= 0 ? lines.filter((_, index) => index !== headingIndex) : lines;
+  const content = bodyLines.join('\n').trim();
+
+  return { title, content };
+}
+
 export function App() {
   const [health, setHealth] = useState<Health | null>(null);
   const [entries, setEntries] = useState<Entry[]>([]);
-  const [title, setTitle] = useState('');
-  const [content, setContent] = useState('');
-  const [isSaving, setIsSaving] = useState(false);
-  const [saveMessage, setSaveMessage] = useState('');
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
   const [selectedEntry, setSelectedEntry] = useState<EntryDetail | null>(null);
+  const [editorContent, setEditorContent] = useState('');
+  const [isEditorDirty, setIsEditorDirty] = useState(false);
   const [isLoadingEntry, setIsLoadingEntry] = useState(false);
-  const [isEditingEntry, setIsEditingEntry] = useState(false);
-  const [editTitle, setEditTitle] = useState('');
-  const [editContent, setEditContent] = useState('');
-  const [isSavingEdit, setIsSavingEdit] = useState(false);
-  const [editMessage, setEditMessage] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
+  const [editorMode, setEditorMode] = useState<'edit' | 'preview'>('edit');
+  const [editorMessage, setEditorMessage] = useState('');
   const [uploadMessage, setUploadMessage] = useState('');
   const [isUploading, setIsUploading] = useState(false);
+  const filePickerRef = useRef<HTMLInputElement | null>(null);
+  const editorTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const previewContainerRef = useRef<HTMLDivElement | null>(null);
+  const editScrollTopRef = useRef(0);
+  const previewScrollTopRef = useRef(0);
 
   const entriesByFolder = entries.reduce<Record<string, Entry[]>>((acc, entry) => {
     if (!acc[entry.folder]) {
@@ -144,10 +157,17 @@ export function App() {
     setEntries(data);
   }
 
+  function confirmDiscardChanges() {
+    if (!isEditorDirty) {
+      return true;
+    }
+
+    return window.confirm('You have unsaved changes. Discard them?');
+  }
+
   async function loadEntry(entryId: string) {
     setIsLoadingEntry(true);
-    setEditMessage('');
-    setIsEditingEntry(false);
+    setEditorMessage('');
     try {
       const response = await fetch(`${apiBaseUrl}/entries/${encodeURIComponent(entryId)}`);
       if (!response.ok) {
@@ -156,50 +176,105 @@ export function App() {
       const detail = (await response.json()) as EntryDetail;
       setSelectedEntry(detail);
       setSelectedEntryId(entryId);
-      setEditTitle(detail.title);
-      const plainContent = detail.content.replace(/^# .+\n\n/, '').trim();
-      setEditContent(plainContent);
+      setEditorContent(detail.content);
+      setIsEditorDirty(false);
+      setEditorMode('edit');
     } catch {
       setSelectedEntry(null);
       setSelectedEntryId(null);
+      setEditorContent('');
+      setIsEditorDirty(false);
     } finally {
       setIsLoadingEntry(false);
     }
   }
 
-  async function saveSelectedEntry() {
-    if (!selectedEntry) {
+  function startNewFileDraft() {
+    if (!confirmDiscardChanges()) {
       return;
     }
 
-    setIsSavingEdit(true);
-    setEditMessage('');
+    setSelectedEntry(null);
+    setSelectedEntryId(null);
+    setEditorContent('# Untitled\n\n');
+    setIsEditorDirty(false);
+    setEditorMode('edit');
+    setEditorMessage('New draft started.');
+  }
+
+  function switchEditorMode(nextMode: 'edit' | 'preview') {
+    if (nextMode === editorMode) {
+      return;
+    }
+
+    if (editorMode === 'edit') {
+      editScrollTopRef.current = editorTextareaRef.current?.scrollTop ?? 0;
+    } else {
+      previewScrollTopRef.current = previewContainerRef.current?.scrollTop ?? 0;
+    }
+
+    setEditorMode(nextMode);
+  }
+
+  async function saveEditorContent() {
+    const markdown = editorContent.trim();
+    if (!markdown) {
+      setEditorMessage('Editor is empty.');
+      return;
+    }
+
+    const payload = toEntryPayload(editorContent);
+    if (!payload.content) {
+      setEditorMessage('Add content below the title before saving.');
+      return;
+    }
+
+    setIsSaving(true);
+    setEditorMessage('');
+
     try {
-      const response = await fetch(`${apiBaseUrl}/entries/${encodeURIComponent(selectedEntry.id)}`, {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ title: editTitle, content: editContent })
-      });
-      if (!response.ok) {
-        throw new Error('Failed to save entry');
+      if (selectedEntry) {
+        const response = await fetch(`${apiBaseUrl}/entries/${encodeURIComponent(selectedEntry.id)}`, {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (!response.ok) {
+          throw new Error('Failed to update entry');
+        }
+
+        const updated = (await response.json()) as EntryDetail;
+        setSelectedEntry(updated);
+        setSelectedEntryId(updated.id);
+        setEditorContent(updated.content);
+        setIsEditorDirty(false);
+      } else {
+        const response = await fetch(`${apiBaseUrl}/entries`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (!response.ok) {
+          throw new Error('Failed to create entry');
+        }
+
+        const created = (await response.json()) as { id: string };
+        await loadEntries();
+        await loadEntry(created.id);
       }
-      const updated = (await response.json()) as EntryDetail;
-      setSelectedEntry(updated);
-      setIsEditingEntry(false);
-      setEditMessage('Saved changes.');
+
       await loadEntries();
+      setEditorMessage('Saved changes.');
     } catch {
-      setEditMessage('Could not save changes.');
+      setEditorMessage('Could not save changes.');
     } finally {
-      setIsSavingEdit(false);
+      setIsSaving(false);
     }
   }
 
-  async function onUploadFiles(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const input = form.elements.namedItem('markdownFiles') as HTMLInputElement | null;
-    const files = input?.files;
+  async function onUploadFiles(event: ChangeEvent<HTMLInputElement>) {
+    const input = event.target;
+    const files = input.files;
     if (!files || files.length === 0) {
       setUploadMessage('Select one or more markdown files.');
       return;
@@ -207,6 +282,7 @@ export function App() {
 
     setIsUploading(true);
     setUploadMessage('');
+
     try {
       const formData = new FormData();
       for (const file of Array.from(files)) {
@@ -252,11 +328,9 @@ export function App() {
         if (!isMounted) {
           return;
         }
-
         if (error instanceof DOMException && error.name === 'AbortError') {
           return;
         }
-
         setHealth(null);
       });
 
@@ -276,138 +350,158 @@ export function App() {
     };
   }, []);
 
-  async function onSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setSaveMessage('');
-    setIsSaving(true);
-
-    try {
-      const response = await fetch(`${apiBaseUrl}/entries`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ title, content })
+  useLayoutEffect(() => {
+    if (editorMode === 'edit' && editorTextareaRef.current) {
+      requestAnimationFrame(() => {
+        if (editorTextareaRef.current) {
+          editorTextareaRef.current.scrollTop = editScrollTopRef.current;
+        }
       });
-
-      if (!response.ok) {
-        throw new Error('Save failed');
-      }
-
-      setTitle('');
-      setContent('');
-      await loadEntries();
-      setSaveMessage('Saved.');
-    } catch {
-      setSaveMessage('Could not save entry.');
-    } finally {
-      setIsSaving(false);
     }
-  }
+
+    if (editorMode === 'preview' && previewContainerRef.current) {
+      requestAnimationFrame(() => {
+        if (previewContainerRef.current) {
+          previewContainerRef.current.scrollTop = previewScrollTopRef.current;
+        }
+      });
+    }
+  }, [editorMode]);
 
   return (
-    <main className="layout">
-      <section>
-        <h1>docWiz</h1>
-        <p>Single knowledge base prototype using local markdown files.</p>
-      </section>
+    <main className="app-shell">
+      <header className="topbar">
+        <div>
+          <h1>docWiz</h1>
+          <p>Single knowledge base prototype using local markdown files.</p>
+        </div>
+        <p className="status-inline">API: {health ? `${health.status}` : 'unreachable'}</p>
+      </header>
 
-      <section className="card">
-        <h2>Add Information</h2>
-        <form onSubmit={onSubmit} className="entry-form">
-          <label>
-            Title
-            <input
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-              placeholder="What is this note about?"
-              required
-              maxLength={160}
-            />
-          </label>
-          <label>
-            Content
-            <textarea
-              value={content}
-              onChange={(event) => setContent(event.target.value)}
-              placeholder="Write the information you want to store..."
-              rows={8}
-              required
-            />
-          </label>
-          <button type="submit" disabled={isSaving}>
-            {isSaving ? 'Saving...' : 'Save as Markdown'}
-          </button>
-          {saveMessage ? <p className="message">{saveMessage}</p> : null}
-        </form>
-      </section>
-
-      <section className="card status">
-        <h2>API status</h2>
-        <p>{health ? `${health.status} (${health.service})` : 'unreachable'}</p>
-      </section>
-
-      <section className="card">
-        <h2>Workspace Files</h2>
-        <form className="upload-form" onSubmit={onUploadFiles}>
-          <input name="markdownFiles" type="file" accept=".md,text/markdown" multiple />
-          <button type="submit" disabled={isUploading}>
-            {isUploading ? 'Uploading...' : 'Upload .md'}
-          </button>
-          {uploadMessage ? <p className="message">{uploadMessage}</p> : null}
-        </form>
-        {entries.length === 0 ? <p>No entries yet.</p> : null}
-        {folderNames.map((folderName) => (
-          <section key={folderName} className="folder-group">
-            <h3 className="folder-name">{folderName}</h3>
-            <ul className="entry-list">
-              {entriesByFolder[folderName]?.map((entry) => (
-                <li key={entry.id} className={entry.id === selectedEntryId ? 'entry-selected' : undefined}>
-                  <button type="button" className="entry-open" onClick={() => loadEntry(entry.id)}>
-                    <strong>{entry.title}</strong>
-                    <span>{entry.relativePath}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </section>
-        ))}
-      </section>
-
-      <section className="card">
-        <h2>Opened Entry</h2>
-        {isLoadingEntry ? <p>Loading entry...</p> : null}
-        {!isLoadingEntry && !selectedEntry ? <p>Select an entry to open it.</p> : null}
-        {selectedEntry ? (
-          <article className="markdown-view">
-            <p className="entry-meta">{selectedEntry.relativePath}</p>
-            <div className="entry-actions">
-              <button type="button" onClick={() => setIsEditingEntry((prev) => !prev)} disabled={isSavingEdit}>
-                {isEditingEntry ? 'Cancel Edit' : 'Edit'}
+      <section className="main-grid">
+        <aside className="sidebar">
+          <section className="sidebar-panel">
+            <h2>Workspace</h2>
+            <div className="sidebar-actions">
+              <button type="button" className="new-file-button" onClick={startNewFileDraft}>
+                New
               </button>
+              <button
+                type="button"
+                className="upload-open-button"
+                onClick={() => {
+                  setUploadMessage('');
+                  filePickerRef.current?.click();
+                }}
+              >
+                Open
+              </button>
+              <button
+                type="button"
+                className="save-button"
+                onClick={saveEditorContent}
+                disabled={isSaving || (!isEditorDirty && selectedEntry !== null)}
+              >
+                {isSaving ? 'Saving...' : 'Save'}
+              </button>
+              <input
+                ref={filePickerRef}
+                className="hidden-file-input"
+                name="markdownFiles"
+                type="file"
+                accept=".md,text/markdown"
+                multiple
+                onChange={onUploadFiles}
+              />
             </div>
-            {isEditingEntry ? (
-              <div className="entry-edit-form">
-                <label>
-                  Title
-                  <input value={editTitle} onChange={(event) => setEditTitle(event.target.value)} maxLength={160} />
-                </label>
-                <label>
-                  Content
-                  <textarea
-                    value={editContent}
-                    onChange={(event) => setEditContent(event.target.value)}
-                    rows={10}
-                  />
-                </label>
-                <button type="button" onClick={saveSelectedEntry} disabled={isSavingEdit}>
-                  {isSavingEdit ? 'Saving...' : 'Save Changes'}
+            {uploadMessage ? <p className="message">{uploadMessage}</p> : null}
+            {entries.length === 0 ? <p>No entries yet.</p> : null}
+            {folderNames.map((folderName) => (
+              <section key={folderName} className="folder-group">
+                <h3 className="folder-name">{folderName}</h3>
+                <ul className="entry-list">
+                  {entriesByFolder[folderName]?.map((entry) => (
+                    <li key={entry.id} className={entry.id === selectedEntryId ? 'entry-selected' : undefined}>
+                      <button
+                        type="button"
+                        className="entry-open"
+                        onClick={() => {
+                          if (!confirmDiscardChanges()) {
+                            return;
+                          }
+                          loadEntry(entry.id);
+                        }}
+                      >
+                        <strong>{entry.title}</strong>
+                        <span>{entry.relativePath}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ))}
+          </section>
+        </aside>
+
+        <section className="editor-pane">
+          <section className="editor-panel">
+            <div className="editor-header">
+              <div>
+                {isLoadingEntry ? <p>Loading entry...</p> : null}
+                <p className="entry-meta">{selectedEntry ? selectedEntry.relativePath : 'draft/untitled'}</p>
+              </div>
+              <div className="editor-mode-toggle" role="group" aria-label="Editor mode">
+                <button
+                  type="button"
+                  className={editorMode === 'edit' ? 'mode-active' : undefined}
+                  onClick={() => switchEditorMode('edit')}
+                >
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  className={editorMode === 'preview' ? 'mode-active' : undefined}
+                  onClick={() => switchEditorMode('preview')}
+                >
+                  Preview
                 </button>
               </div>
+            </div>
+
+            {editorMode === 'edit' ? (
+              <div className="entry-edit-form">
+                <textarea
+                  ref={editorTextareaRef}
+                  aria-label="Editor"
+                  value={editorContent}
+                  onScroll={(event) => {
+                    editScrollTopRef.current = event.currentTarget.scrollTop;
+                  }}
+                  onChange={(event) => {
+                    setEditorContent(event.target.value);
+                    setIsEditorDirty(true);
+                  }}
+                  rows={18}
+                  placeholder="Write markdown content here. First # heading will be used as title."
+                />
+              </div>
             ) : (
-              renderMarkdown(selectedEntry.content)
+              <article className="markdown-view">
+                <div
+                  ref={previewContainerRef}
+                  className="preview-block"
+                  onScroll={(event) => {
+                    previewScrollTopRef.current = event.currentTarget.scrollTop;
+                  }}
+                >
+                  {editorContent ? renderMarkdown(editorContent) : <p>No content to preview.</p>}
+                </div>
+              </article>
             )}
-            {editMessage ? <p className="message">{editMessage}</p> : null}
-          </article>
-        ) : null}
+
+            {editorMessage ? <p className="message">{editorMessage}</p> : null}
+          </section>
+        </section>
       </section>
     </main>
   );
