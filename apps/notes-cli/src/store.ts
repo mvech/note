@@ -1,0 +1,393 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import type {
+  GetByIdResult,
+  GetSummaryByIdResult,
+  NoteKind,
+  NoteRecord,
+  NoteStore,
+  SummaryRecord,
+  ThemeItem,
+  ThemeRunRecord
+} from './types.js';
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function makeId() {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function filterByQueryTextAndTags(notes: NoteRecord[], query: string) {
+  const normalized = query.trim().toLowerCase();
+  if (!normalized) {
+    return [];
+  }
+
+  const tagFilters = Array.from(normalized.matchAll(/#([a-zA-Z0-9_-]+)/g)).map((match) => match[1]);
+  const textQuery = normalized.replace(/#([a-zA-Z0-9_-]+)/g, '').trim();
+
+  return notes.filter((note) => {
+    const matchesTags = tagFilters.every((tag) => note.tags.includes(tag));
+    if (!matchesTags) {
+      return false;
+    }
+    if (!textQuery) {
+      return true;
+    }
+    return note.rawText.toLowerCase().includes(textQuery);
+  });
+}
+
+function sqlString(value: string) {
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
+function sqlNullable(value: string | null) {
+  return value === null ? 'NULL' : sqlString(value);
+}
+
+function runSqlite(dbPath: string, sql: string, jsonMode = false) {
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  const args = ['-cmd', '.timeout 2000', dbPath];
+  if (jsonMode) {
+    args.unshift('-json');
+  }
+  args.push(sql);
+  const result = spawnSync('sqlite3', args, { encoding: 'utf8' });
+  if (result.status !== 0) {
+    throw new Error(result.stderr.trim() || 'sqlite3 command failed');
+  }
+  return result.stdout;
+}
+
+function parseTagsCsv(csv: string | null | undefined): string[] {
+  if (!csv) {
+    return [];
+  }
+  return csv.split(',').map((tag) => tag.trim()).filter(Boolean);
+}
+
+function mapNoteRow(row: Record<string, unknown>): NoteRecord {
+  return {
+    id: String(row.id),
+    rawText: String(row.raw_text),
+    tags: parseTagsCsv((row.tags_csv as string | null | undefined) ?? ''),
+    kind: (String(row.kind) as NoteKind) || 'note',
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at)
+  };
+}
+
+function mapSummaryRow(row: Record<string, unknown>): SummaryRecord {
+  return {
+    id: String(row.id),
+    createdAt: String(row.created_at),
+    provider: String(row.provider),
+    model: String(row.model),
+    queryText: row.query_text == null ? null : String(row.query_text),
+    sinceWindow: row.since_window == null ? null : String(row.since_window),
+    kindFilter: row.kind_filter == null ? null : (String(row.kind_filter) as NoteKind),
+    preset: row.preset == null ? null : String(row.preset),
+    noteCount: Number(row.note_count),
+    summaryText: String(row.summary_text)
+  };
+}
+
+function mapThemeRunRow(row: Record<string, unknown>): ThemeRunRecord {
+  let themesJson: ThemeItem[] = [];
+  const raw = row.themes_json == null ? '[]' : String(row.themes_json);
+  try {
+    themesJson = JSON.parse(raw) as ThemeItem[];
+  } catch {
+    themesJson = [];
+  }
+
+  return {
+    id: String(row.id),
+    createdAt: String(row.created_at),
+    provider: String(row.provider),
+    model: String(row.model),
+    queryText: row.query_text == null ? null : String(row.query_text),
+    sinceWindow: row.since_window == null ? null : String(row.since_window),
+    kindFilter: row.kind_filter == null ? null : (String(row.kind_filter) as NoteKind),
+    noteCount: Number(row.note_count),
+    themesJson,
+    rawOutput: String(row.raw_output)
+  };
+}
+
+function readJsonRows<T extends Record<string, unknown>, U>(output: string, mapper: (row: T) => U): U[] {
+  const trimmed = output.trim();
+  if (!trimmed) {
+    return [];
+  }
+  const rows = JSON.parse(trimmed) as T[];
+  return rows.map(mapper);
+}
+
+export class SqliteNoteStore implements NoteStore {
+  private initialized = false;
+
+  constructor(private readonly dbPath: string) {}
+
+  private init() {
+    if (this.initialized) {
+      return;
+    }
+
+    runSqlite(
+      this.dbPath,
+      [
+        'PRAGMA journal_mode=WAL;',
+        'CREATE TABLE IF NOT EXISTS notes (',
+        '  id TEXT PRIMARY KEY,',
+        '  raw_text TEXT NOT NULL,',
+        '  kind TEXT NOT NULL,',
+        '  created_at TEXT NOT NULL,',
+        '  updated_at TEXT NOT NULL',
+        ');',
+        'CREATE TABLE IF NOT EXISTS note_tags (',
+        '  note_id TEXT NOT NULL,',
+        '  tag TEXT NOT NULL,',
+        '  PRIMARY KEY (note_id, tag)',
+        ');',
+        'CREATE INDEX IF NOT EXISTS idx_note_tags_tag ON note_tags(tag);',
+        'CREATE INDEX IF NOT EXISTS idx_notes_created_at ON notes(created_at DESC);',
+        'CREATE TABLE IF NOT EXISTS summaries (',
+        '  id TEXT PRIMARY KEY,',
+        '  created_at TEXT NOT NULL,',
+        '  provider TEXT NOT NULL,',
+        '  model TEXT NOT NULL,',
+        '  query_text TEXT NULL,',
+        '  since_window TEXT NULL,',
+        '  kind_filter TEXT NULL,',
+        '  preset TEXT NULL,',
+        '  note_count INTEGER NOT NULL,',
+        '  summary_text TEXT NOT NULL',
+        ');',
+        'CREATE TABLE IF NOT EXISTS summary_notes (',
+        '  summary_id TEXT NOT NULL,',
+        '  note_id TEXT NOT NULL,',
+        '  PRIMARY KEY (summary_id, note_id)',
+        ');',
+        'CREATE INDEX IF NOT EXISTS idx_summaries_created_at ON summaries(created_at DESC);',
+        'CREATE TABLE IF NOT EXISTS theme_runs (',
+        '  id TEXT PRIMARY KEY,',
+        '  created_at TEXT NOT NULL,',
+        '  provider TEXT NOT NULL,',
+        '  model TEXT NOT NULL,',
+        '  query_text TEXT NULL,',
+        '  since_window TEXT NULL,',
+        '  kind_filter TEXT NULL,',
+        '  note_count INTEGER NOT NULL,',
+        '  themes_json TEXT NOT NULL,',
+        '  raw_output TEXT NOT NULL',
+        ');',
+        'CREATE TABLE IF NOT EXISTS theme_run_notes (',
+        '  theme_run_id TEXT NOT NULL,',
+        '  note_id TEXT NOT NULL,',
+        '  PRIMARY KEY (theme_run_id, note_id)',
+        ');',
+        'CREATE INDEX IF NOT EXISTS idx_theme_runs_created_at ON theme_runs(created_at DESC);'
+      ].join('\n')
+    );
+
+    this.initialized = true;
+  }
+
+  async add(rawText: string, tags: string[], kind: NoteKind): Promise<NoteRecord> {
+    this.init();
+    const id = makeId();
+    const timestamp = nowIso();
+    const statements = [
+      'BEGIN;',
+      `INSERT INTO notes (id, raw_text, kind, created_at, updated_at) VALUES (${sqlString(id)}, ${sqlString(rawText)}, ${sqlString(
+        kind
+      )}, ${sqlString(timestamp)}, ${sqlString(timestamp)});`,
+      ...tags.map((tag) => `INSERT INTO note_tags (note_id, tag) VALUES (${sqlString(id)}, ${sqlString(tag)});`),
+      'COMMIT;'
+    ];
+    runSqlite(this.dbPath, statements.join('\n'));
+    return { id, rawText, tags, kind, createdAt: timestamp, updatedAt: timestamp };
+  }
+
+  async listAll(): Promise<NoteRecord[]> {
+    this.init();
+    const sql = `
+      SELECT
+        n.id,
+        n.raw_text,
+        n.kind,
+        n.created_at,
+        n.updated_at,
+        COALESCE((SELECT group_concat(tag, ',') FROM note_tags nt WHERE nt.note_id = n.id ORDER BY tag), '') AS tags_csv
+      FROM notes n
+      ORDER BY n.created_at DESC;
+    `;
+    return readJsonRows(runSqlite(this.dbPath, sql, true), mapNoteRow);
+  }
+
+  async find(query: string): Promise<NoteRecord[]> {
+    return filterByQueryTextAndTags(await this.listAll(), query);
+  }
+
+  async getById(idOrPrefix: string): Promise<GetByIdResult> {
+    const notes = await this.listAll();
+    const exact = notes.find((note) => note.id === idOrPrefix);
+    if (exact) return { status: 'found', note: exact };
+    const prefixMatches = notes.filter((note) => note.id.startsWith(idOrPrefix));
+    if (prefixMatches.length === 0) return { status: 'not_found' };
+    if (prefixMatches.length === 1) return { status: 'found', note: prefixMatches[0] };
+    return { status: 'ambiguous', matches: prefixMatches.slice(0, 10) };
+  }
+
+  async listTags(): Promise<Array<{ tag: string; count: number }>> {
+    this.init();
+    const sql = `SELECT tag, COUNT(*) AS count FROM note_tags GROUP BY tag ORDER BY count DESC, tag ASC;`;
+    const rows = readJsonRows(runSqlite(this.dbPath, sql, true), (row: { tag: string; count: number | string }) => ({
+      tag: row.tag,
+      count: Number(row.count)
+    }));
+    return rows;
+  }
+
+  async saveSummary(input: {
+    provider: string;
+    model: string;
+    queryText: string | null;
+    sinceWindow: string | null;
+    kindFilter: NoteKind | null;
+    preset: string | null;
+    noteIds: string[];
+    summaryText: string;
+  }): Promise<SummaryRecord> {
+    this.init();
+    const id = makeId();
+    const createdAt = nowIso();
+    const statements = [
+      'BEGIN;',
+      `INSERT INTO summaries (id, created_at, provider, model, query_text, since_window, kind_filter, preset, note_count, summary_text)
+       VALUES (${sqlString(id)}, ${sqlString(createdAt)}, ${sqlString(input.provider)}, ${sqlString(input.model)}, ${sqlNullable(
+        input.queryText
+      )}, ${sqlNullable(input.sinceWindow)}, ${sqlNullable(input.kindFilter)}, ${sqlNullable(input.preset)}, ${input.noteIds.length}, ${sqlString(
+        input.summaryText
+      )});`,
+      ...input.noteIds.map((noteId) => `INSERT INTO summary_notes (summary_id, note_id) VALUES (${sqlString(id)}, ${sqlString(noteId)});`),
+      'COMMIT;'
+    ];
+    runSqlite(this.dbPath, statements.join('\n'));
+
+    return {
+      id,
+      createdAt,
+      provider: input.provider,
+      model: input.model,
+      queryText: input.queryText,
+      sinceWindow: input.sinceWindow,
+      kindFilter: input.kindFilter,
+      preset: input.preset,
+      noteCount: input.noteIds.length,
+      summaryText: input.summaryText
+    };
+  }
+
+  async listSummaries(limit = 20): Promise<SummaryRecord[]> {
+    this.init();
+    const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.trunc(limit) : 20;
+    const sql = `SELECT * FROM summaries ORDER BY created_at DESC LIMIT ${safeLimit};`;
+    return readJsonRows(runSqlite(this.dbPath, sql, true), mapSummaryRow);
+  }
+
+  async getSummaryById(idOrPrefix: string): Promise<GetSummaryByIdResult> {
+    this.init();
+    const summaries = await this.listSummaries(500);
+    const exact = summaries.find((summary) => summary.id === idOrPrefix);
+    const chosen = exact ?? null;
+
+    if (!chosen) {
+      const prefixMatches = summaries.filter((summary) => summary.id.startsWith(idOrPrefix));
+      if (prefixMatches.length === 0) return { status: 'not_found' };
+      if (prefixMatches.length > 1) return { status: 'ambiguous', matches: prefixMatches.slice(0, 10) };
+      const summary = prefixMatches[0];
+      const notes = this.getNotesForSummary(summary.id);
+      return { status: 'found', summary, notes: await notes };
+    }
+
+    return { status: 'found', summary: chosen, notes: await this.getNotesForSummary(chosen.id) };
+  }
+
+  private async getNotesForSummary(summaryId: string): Promise<NoteRecord[]> {
+    const sql = `
+      SELECT
+        n.id,
+        n.raw_text,
+        n.kind,
+        n.created_at,
+        n.updated_at,
+        COALESCE((SELECT group_concat(tag, ',') FROM note_tags nt WHERE nt.note_id = n.id ORDER BY tag), '') AS tags_csv
+      FROM summary_notes sn
+      JOIN notes n ON n.id = sn.note_id
+      WHERE sn.summary_id = ${sqlString(summaryId)}
+      ORDER BY n.created_at DESC;
+    `;
+    return readJsonRows(runSqlite(this.dbPath, sql, true), mapNoteRow);
+  }
+
+  async saveThemesRun(input: {
+    provider: string;
+    model: string;
+    queryText: string | null;
+    sinceWindow: string | null;
+    kindFilter: NoteKind | null;
+    noteIds: string[];
+    themesJson: ThemeItem[];
+    rawOutput: string;
+  }): Promise<ThemeRunRecord> {
+    this.init();
+    const id = makeId();
+    const createdAt = nowIso();
+    const themesSerialized = JSON.stringify(input.themesJson);
+    const statements = [
+      'BEGIN;',
+      `INSERT INTO theme_runs (id, created_at, provider, model, query_text, since_window, kind_filter, note_count, themes_json, raw_output)
+       VALUES (${sqlString(id)}, ${sqlString(createdAt)}, ${sqlString(input.provider)}, ${sqlString(input.model)}, ${sqlNullable(
+        input.queryText
+      )}, ${sqlNullable(input.sinceWindow)}, ${sqlNullable(input.kindFilter)}, ${input.noteIds.length}, ${sqlString(themesSerialized)}, ${sqlString(
+        input.rawOutput
+      )});`,
+      ...input.noteIds.map((noteId) => `INSERT INTO theme_run_notes (theme_run_id, note_id) VALUES (${sqlString(id)}, ${sqlString(noteId)});`),
+      'COMMIT;'
+    ];
+    runSqlite(this.dbPath, statements.join('\n'));
+    return {
+      id,
+      createdAt,
+      provider: input.provider,
+      model: input.model,
+      queryText: input.queryText,
+      sinceWindow: input.sinceWindow,
+      kindFilter: input.kindFilter,
+      noteCount: input.noteIds.length,
+      themesJson: input.themesJson,
+      rawOutput: input.rawOutput
+    };
+  }
+
+  async listRecentThemeRuns(limit = 20): Promise<ThemeRunRecord[]> {
+    this.init();
+    const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.trunc(limit) : 20;
+    const sql = `SELECT * FROM theme_runs ORDER BY created_at DESC LIMIT ${safeLimit};`;
+    return readJsonRows(runSqlite(this.dbPath, sql, true), mapThemeRunRow);
+  }
+}
+
+export function defaultStorePath() {
+  return process.env.DOCWIZ_NOTE_STORE_PATH ?? path.resolve(process.cwd(), 'workspace/notes/notes.sqlite');
+}
+
+export function createNoteStore(filePath = defaultStorePath()): NoteStore {
+  return new SqliteNoteStore(filePath);
+}

@@ -1,0 +1,242 @@
+# Development Diary
+
+Agent-facing log of work performed, decisions made, and rationale.
+
+## 2026-02-25 - Process Rules + CLI Pivot Start
+
+### Tasks
+
+- Added repo workflow rules in `AGENTS.md`.
+- Added `CHANGELOG.md` (human-readable develop history scaffold).
+- Started CLI notes pivot planning and implementation branch.
+
+### Decisions
+
+- New direction is a CLI-first note-taking tool with fast capture UX (`note <text> #tags`).
+- v1 scope (agreed): capture, list, find, show, hashtag parsing, local storage, tests.
+- Preserve feature plans and decisions in repo docs/diary for future recall.
+- Continue using feature branches and keep `develop` clean via squash + explicit merge workflow.
+
+### Constraints / Observations
+
+- Runtime does not provide built-in `node:sqlite` (`ERR_UNKNOWN_BUILTIN_MODULE`).
+- SQLite may require adding a dependency; if blocked by environment/package availability, use a local-file storage fallback behind a storage abstraction and revisit SQLite in the next iteration.
+
+### Planned Implementation (CLI v1)
+
+1. Create a new CLI workspace package (TypeScript).
+2. Implement `note <text>` capture with hashtag parsing.
+3. Implement `note ls`, `note find <query>`, `note show <id>`.
+4. Add unit tests (parser) and integration tests (CLI + storage).
+5. Update `README.md` to document CLI usage and pivot context.
+
+### Progress Update (same day)
+
+- Created `apps/notes-cli` workspace package (TypeScript CLI).
+- Implemented commands:
+  - `note <text>`
+  - `note ls [limit]`
+  - `note find <query>`
+  - `note show <id|prefix>`
+  - `note tags`
+- Added hashtag parsing and local file-backed storage abstraction (`workspace/notes/notes.json` by default).
+- Added unit tests (parser) and integration tests (CLI capture/list/find/show flow).
+- Added root script shortcut: `npm run note -- ...`
+- Updated `README.md` to reflect CLI pivot and quick start commands.
+
+### Test Results
+
+- `npm run typecheck --workspace @docwiz/notes-cli` ✅
+- `npm run lint --workspace @docwiz/notes-cli` ✅
+- `npm run test --workspace @docwiz/notes-cli` ✅
+- `npm run note -- help` (smoke) ✅
+
+### Follow-up Decisions for Next Iteration
+
+- Keep the CLI UX stable while iterating on storage internals.
+- Revisit SQLite after validating package/runtime options in this environment.
+- Next UX iteration should likely refine output formatting and query/filter ergonomics.
+
+## 2026-02-25 - CLI UX Iteration (Recall + Direct Command)
+
+### Tasks
+
+- Improved `note ls` to support text/tag filters with optional leading limit.
+- Added direct CLI wrapper (`bin/note.mjs`) so local `npm link` provides `note` without prebuild.
+- Updated README with `npm link` setup and expanded CLI examples.
+
+### Decisions
+
+- Keep `find` command for explicit search, but allow lightweight filtered recall through `ls`.
+- Use a dev wrapper that launches `src/index.ts` via `tsx` for local usability; keep this as a development convenience while iterating.
+
+### Test Results
+
+- Added integration coverage for:
+  - `note ls #tag`
+  - `note ls <limit> <text> #tag`
+  - wrapper binary help invocation
+
+## 2026-02-25 - CLI UX Iteration (Stdin Capture)
+
+### Tasks
+
+- Added stdin capture support for shell-native workflows:
+  - `note -`
+  - `echo \"...\" | note` (no args + piped stdin)
+- Updated CLI usage/help text and README examples.
+- Added integration coverage for stdin capture through the real wrapper binary.
+
+### Decisions
+
+- Implement stdin capture in `src/index.ts` (entrypoint), not in `runCli`, to keep command logic focused on parsed argv behavior.
+- Preserve existing `note <text>` capture path as the primary UX while adding stdin as an ergonomic complement.
+
+### Test Results
+
+- Added wrapper integration test for piped stdin + `note -` capture and subsequent `ls #tag` recall.
+
+## 2026-02-25 - Phase 1 + 2 Slice (Filters, Kinds, SQLite Backend)
+
+### Tasks
+
+- Added Phase 1 CLI recall improvements:
+  - `--since` filters for `ls` and `find`
+  - `--kind` filters for `ls` and `find`
+  - kind display in list/show output
+  - explicit ambiguous prefix handling in `show`
+- Added kind inference from tags (`#task`, `#reminder`, `#question`).
+- Implemented Phase 2 storage abstraction with two backends:
+  - file-backed JSON store (existing, retained)
+  - SQLite-backed store using system `sqlite3` CLI (new default path `.sqlite`)
+- Added SQLite integration coverage and real wrapper CLI smoke runs.
+- Updated README for new flags, kind inference, and default storage backend.
+
+### Decisions
+
+- Use system `sqlite3` binary instead of npm SQLite dependency to avoid dependency/network friction in this environment.
+- Keep JSON backend available for compatibility and testing, with backend selection inferred from file extension (`.json` vs `.sqlite`) or `DOCWIZ_NOTE_STORE_BACKEND`.
+- Apply `--since`/`--kind` filtering in the CLI layer after store retrieval to keep the store interface simple while iterating.
+
+### Notes / Follow-ups
+
+- `show` now reports ambiguity and lists candidates instead of failing silently on non-unique prefixes.
+- SQLite backend currently performs text/tag filtering in-process (via `listAll` + filter); can move more filtering into SQL later if needed.
+
+### Test Results
+
+- `notes-cli` typecheck/lint/tests all pass after the Phase 1 + 2 changes.
+- Real CLI commands executed successfully against SQLite-backed storage:
+  - capture
+  - `ls --kind`
+  - `ls --since ... #tag`
+  - `find ... --kind`
+
+## 2026-02-25 - Simplification Decision (SQLite Only) + Output Modes
+
+### Tasks
+
+- Removed JSON backend support and backend-selection logic.
+- Simplified storage layer to SQLite-only (`SqliteNoteStore`).
+- Added output modes for recall commands:
+  - `--long` for `ls` / `find`
+  - `--json` for `ls` / `find` / `show` / `tags`
+- Updated tests to SQLite-only and added output mode coverage.
+- Updated README to reflect SQLite-only development mode and output flags.
+
+### Decisions
+
+- During active development, supporting multiple backends is unnecessary overhead and increases ambiguity.
+- SQLite-only is now the single source of truth for notes storage in this phase.
+- Keep filtering in the CLI layer for now; optimize query pushdown later if performance becomes a problem.
+
+### Notes
+
+- Added SQLite busy timeout (`.timeout 2000`) to reduce transient lock errors from near-concurrent CLI invocations.
+- Real CLI smoke testing surfaced duplicate-tag display in list output; formatter was adjusted to avoid showing inline hashtags twice.
+
+### Test Results
+
+- `notes-cli` typecheck/lint/tests pass after SQLite-only simplification and output-mode additions.
+
+## 2026-02-25 - LLM Provider Switching + `note summarize`
+
+### Tasks
+
+- Added provider abstraction for:
+  - `ollama`
+  - `openai`
+  - `gemini`
+- Implemented provider/config resolution from env plus CLI overrides (`--provider`, `--model`).
+- Added first LLM command: `note summarize`
+  - reuses note selection filters (`--since`, `--kind`, query/tags, optional limit)
+  - supports `--json` output
+- Added provider-layer tests with mocked `fetch` for Ollama/OpenAI/Gemini request flows.
+- Added CLI integration tests for summarize:
+  - missing provider error path
+  - mocked ollama summarization path
+- Updated README with LLM setup and usage examples.
+
+### Decisions
+
+- Start with a single high-value LLM command (`summarize`) before adding themes/related/embeddings.
+- Keep provider selection in a dedicated module so future commands reuse the same backend switching logic.
+- Use env vars as the baseline configuration and allow per-command overrides for experimentation.
+
+### Notes / Follow-ups
+
+- Provider tests are mocked; real OpenAI/Gemini smoke tests are not run in this environment (requires credentials/network).
+- Ollama is installed locally on this machine, so a local smoke test may be possible if a model is available and the service is running.
+
+### Test Results
+
+- `notes-cli` typecheck/lint/tests pass with new LLM provider layer and summarize command.
+
+## 2026-02-25 - LLM Persistence, Themes, Doctor, and Local Env Autoload
+
+### Tasks
+
+- Added persisted summary storage in SQLite:
+  - `summaries`
+  - `summary_notes`
+- Implemented summary persistence and recall commands:
+  - `note summarize ... --save`
+  - `note summaries`
+  - `note summary <id|prefix>`
+- Added theme extraction command:
+  - `note themes ... [--save]`
+  - stores theme runs in SQLite (`theme_runs`, `theme_run_notes`) when parseable
+- Added provider health command:
+  - `note llm doctor`
+- Added prompt presets for summaries:
+  - `summary`
+  - `weekly-review`
+  - `action-items`
+- Added CLI auto-loading for repo-local `.env` and `.env.local` in `src/index.ts`.
+- Expanded integration coverage for:
+  - `summarize --save` + `summaries` + `summary`
+  - `themes --save` with fenced JSON output
+
+### Decisions
+
+- Persist LLM outputs in SQLite now (before embeddings/related-notes) to make summaries/themes queryable and reproducible.
+- Keep theme storage as "theme runs" (raw output + parsed themes + linked notes) rather than a normalized long-lived taxonomy at this stage.
+- Make the themes JSON parser tolerant of fenced markdown code blocks because real Gemini responses may wrap JSON in ```json fences even when prompted otherwise.
+- Auto-load `.env` / `.env.local` in the CLI entrypoint, but never override already-exported shell env vars.
+
+### Notes
+
+- Live Gemini smoke runs validated:
+  - `note llm doctor --provider gemini --json`
+  - `note summarize '#infra' --since 7d --provider gemini --save --json`
+  - `note summaries --json`
+  - `note summary <id> --json`
+  - `note themes '#infra' --provider gemini --save --json`
+- A live smoke run exposed a security issue where `llm doctor --json` returned the Gemini endpoint with the API key in the query string; this was fixed by redacting the displayed endpoint (request still includes key internally).
+- A live smoke run also exposed fenced JSON output from Gemini; parser was updated and re-verified live.
+
+### Test Results
+
+- `npm run typecheck --workspace @docwiz/notes-cli` passed
+- `npm run lint --workspace @docwiz/notes-cli` passed
+- `npm run test --workspace @docwiz/notes-cli` passed (17 tests)

@@ -1,0 +1,376 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { runCli } from '../src/cli.js';
+
+function createIo() {
+  const out: string[] = [];
+  const err: string[] = [];
+  return {
+    io: {
+      out: (line: string) => out.push(line),
+      err: (line: string) => err.push(line)
+    },
+    out,
+    err
+  };
+}
+
+async function withTempStore(fn: (storePath: string) => Promise<void>) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'docwiz-note-cli-'));
+  const storePath = path.join(dir, 'notes.sqlite');
+  const prevPath = process.env.DOCWIZ_NOTE_STORE_PATH;
+  delete process.env.DOCWIZ_NOTE_STORE_BACKEND;
+  process.env.DOCWIZ_NOTE_STORE_PATH = storePath;
+  try {
+    await fn(storePath);
+  } finally {
+    if (prevPath === undefined) delete process.env.DOCWIZ_NOTE_STORE_PATH;
+    else process.env.DOCWIZ_NOTE_STORE_PATH = prevPath;
+    delete process.env.DOCWIZ_NOTE_STORE_BACKEND;
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+
+test('capture and list notes', async () => {
+  await withTempStore(async () => {
+    const first = createIo();
+    const code1 = await runCli(['I', 'need', 'to', 'email', 'AWS', '#infra', '#reminder'], first.io);
+    assert.equal(code1, 0);
+    assert.match(first.out.join('\n'), /Saved note .*\[reminder\].*#infra #reminder/);
+
+    const second = createIo();
+    const code2 = await runCli(['ls'], second.io);
+    assert.equal(code2, 0);
+    assert.equal(second.err.length, 0);
+    assert.equal(second.out.length, 1);
+    assert.match(second.out[0], /AWS/);
+    assert.match(second.out[0], /\[reminder\]/);
+  });
+});
+
+test('ls supports text/tag filters plus --kind and --since', async () => {
+  await withTempStore(async () => {
+    await runCli(['AWS', 'invoice', 'follow-up', '#infra', '#admin', '#task'], createIo().io);
+    await runCli(['AWS', 'access', 'review', '#infra', '#reminder'], createIo().io);
+    await runCli(['Plan', 'vacation', '#personal'], createIo().io);
+
+    const byTag = createIo();
+    const code1 = await runCli(['ls', '#infra'], byTag.io);
+    assert.equal(code1, 0);
+    assert.equal(byTag.out.length, 2);
+
+    const byTextTagLimit = createIo();
+    const code2 = await runCli(['ls', '1', 'aws', '#infra'], byTextTagLimit.io);
+    assert.equal(code2, 0);
+    assert.equal(byTextTagLimit.out.length, 1);
+    assert.match(byTextTagLimit.out[0], /AWS/);
+
+    const byKind = createIo();
+    const code3 = await runCli(['ls', '--kind', 'reminder'], byKind.io);
+    assert.equal(code3, 0);
+    assert.equal(byKind.out.length, 1);
+    assert.match(byKind.out[0], /\[reminder\]/);
+
+    const bySince = createIo();
+    const code4 = await runCli(['ls', '--since', '1d'], bySince.io);
+    assert.equal(code4, 0);
+    assert.equal(bySince.out.length, 3);
+  });
+});
+
+test('output modes support --long and --json on ls/find/show/tags', async () => {
+  await withTempStore(async () => {
+    const cap = createIo();
+    await runCli(['Review', 'AWS', 'bill', '#infra', '#question'], cap.io);
+    const id = /Saved note ([^\s]+)/.exec(cap.out[0] ?? '')?.[1];
+    assert.ok(id);
+
+    const lsLong = createIo();
+    const lsLongCode = await runCli(['ls', '--long'], lsLong.io);
+    assert.equal(lsLongCode, 0);
+    assert.match(lsLong.out.join('\n'), /kind: question/);
+
+    const findJson = createIo();
+    const findJsonCode = await runCli(['find', 'aws', '--json'], findJson.io);
+    assert.equal(findJsonCode, 0);
+    const findJsonParsed = JSON.parse(findJson.out.join('\n')) as Array<{ id: string; kind: string }>;
+    assert.equal(findJsonParsed.length, 1);
+    assert.equal(findJsonParsed[0].kind, 'question');
+
+    const showJson = createIo();
+    const showJsonCode = await runCli(['show', id!, '--json'], showJson.io);
+    assert.equal(showJsonCode, 0);
+    const showJsonParsed = JSON.parse(showJson.out.join('\n')) as { id: string; kind: string };
+    assert.equal(showJsonParsed.id, id);
+    assert.equal(showJsonParsed.kind, 'question');
+
+    const tagsJson = createIo();
+    const tagsJsonCode = await runCli(['tags', '--json'], tagsJson.io);
+    assert.equal(tagsJsonCode, 0);
+    const tagsParsed = JSON.parse(tagsJson.out.join('\n')) as Array<{ tag: string; count: number }>;
+    assert.ok(tagsParsed.some((row) => row.tag === 'infra'));
+  });
+});
+
+test('summarize reports missing provider when not configured', async () => {
+  await withTempStore(async () => {
+    await runCli(['Remember', 'AWS', 'invoice', '#infra', '#reminder'], createIo().io);
+    const previousProvider = process.env.DOCWIZ_LLM_PROVIDER;
+    delete process.env.DOCWIZ_LLM_PROVIDER;
+
+    try {
+      const io = createIo();
+      const code = await runCli(['summarize', '#infra'], io.io);
+      assert.equal(code, 1);
+      assert.match(io.err.join('\n'), /LLM provider not configured/);
+    } finally {
+      if (previousProvider === undefined) delete process.env.DOCWIZ_LLM_PROVIDER;
+      else process.env.DOCWIZ_LLM_PROVIDER = previousProvider;
+    }
+  });
+});
+
+test('summarize uses mocked ollama provider and supports --json output', async () => {
+  await withTempStore(async () => {
+    await runCli(['Remember', 'AWS', 'invoice', '#infra', '#reminder'], createIo().io);
+    await runCli(['Why', 'did', 'deploy', 'fail', '#infra', '#question'], createIo().io);
+
+    const originalFetch = globalThis.fetch;
+    let calledUrl = '';
+    let requestBody = '';
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calledUrl = String(input);
+      requestBody = String(init?.body ?? '');
+      return new Response(JSON.stringify({ response: 'Mock summary output' }), { status: 200 });
+    }) as typeof fetch;
+
+    const prevProvider = process.env.DOCWIZ_LLM_PROVIDER;
+    const prevModel = process.env.DOCWIZ_OLLAMA_MODEL;
+
+    try {
+      process.env.DOCWIZ_LLM_PROVIDER = 'ollama';
+      process.env.DOCWIZ_OLLAMA_MODEL = 'test-model';
+
+      const io = createIo();
+      const code = await runCli(['summarize', '#infra', '--json'], io.io);
+      assert.equal(code, 0);
+      const parsed = JSON.parse(io.out.join('\n')) as { provider: string; model: string; noteCount: number; summary: string };
+      assert.equal(parsed.provider, 'ollama');
+      assert.equal(parsed.model, 'test-model');
+      assert.equal(parsed.noteCount, 2);
+      assert.equal(parsed.summary, 'Mock summary output');
+      assert.match(calledUrl, /\/api\/generate$/);
+      assert.match(requestBody, /AWS invoice/);
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (prevProvider === undefined) delete process.env.DOCWIZ_LLM_PROVIDER;
+      else process.env.DOCWIZ_LLM_PROVIDER = prevProvider;
+      if (prevModel === undefined) delete process.env.DOCWIZ_OLLAMA_MODEL;
+      else process.env.DOCWIZ_OLLAMA_MODEL = prevModel;
+    }
+  });
+});
+
+test('summarize --save persists summary and supports summaries/summary retrieval', async () => {
+  await withTempStore(async () => {
+    await runCli(['Remember', 'AWS', 'invoice', '#infra', '#reminder'], createIo().io);
+    await runCli(['Why', 'did', 'deploy', 'fail', '#infra', '#question'], createIo().io);
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      return new Response(JSON.stringify({ response: 'Persisted mock summary' }), { status: 200 });
+    }) as typeof fetch;
+
+    const prevProvider = process.env.DOCWIZ_LLM_PROVIDER;
+    const prevModel = process.env.DOCWIZ_OLLAMA_MODEL;
+
+    try {
+      process.env.DOCWIZ_LLM_PROVIDER = 'ollama';
+      process.env.DOCWIZ_OLLAMA_MODEL = 'test-model';
+
+      const summarizeIo = createIo();
+      const summarizeCode = await runCli(['summarize', '#infra', '--save', '--json'], summarizeIo.io);
+      assert.equal(summarizeCode, 0);
+      const summarizeParsed = JSON.parse(summarizeIo.out.join('\n')) as { savedSummaryId: string | null; summary: string };
+      assert.equal(summarizeParsed.summary, 'Persisted mock summary');
+      assert.ok(summarizeParsed.savedSummaryId);
+
+      const summariesIo = createIo();
+      const summariesCode = await runCli(['summaries', '--json'], summariesIo.io);
+      assert.equal(summariesCode, 0);
+      const summariesParsed = JSON.parse(summariesIo.out.join('\n')) as Array<{ id: string; noteCount: number }>;
+      assert.equal(summariesParsed.length, 1);
+      assert.equal(summariesParsed[0].id, summarizeParsed.savedSummaryId);
+      assert.equal(summariesParsed[0].noteCount, 2);
+
+      const summaryIo = createIo();
+      const summaryCode = await runCli(['summary', summarizeParsed.savedSummaryId!, '--json'], summaryIo.io);
+      assert.equal(summaryCode, 0);
+      const summaryParsed = JSON.parse(summaryIo.out.join('\n')) as {
+        summary: { id: string; summaryText: string };
+        notes: Array<{ id: string }>;
+      };
+      assert.equal(summaryParsed.summary.id, summarizeParsed.savedSummaryId);
+      assert.equal(summaryParsed.summary.summaryText, 'Persisted mock summary');
+      assert.equal(summaryParsed.notes.length, 2);
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (prevProvider === undefined) delete process.env.DOCWIZ_LLM_PROVIDER;
+      else process.env.DOCWIZ_LLM_PROVIDER = prevProvider;
+      if (prevModel === undefined) delete process.env.DOCWIZ_OLLAMA_MODEL;
+      else process.env.DOCWIZ_OLLAMA_MODEL = prevModel;
+    }
+  });
+});
+
+test('themes --save accepts fenced JSON output and persists theme run', async () => {
+  await withTempStore(async () => {
+    await runCli(['Investigate', 'latency', '#infra', '#question'], createIo().io);
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      return new Response(
+        JSON.stringify({
+          response:
+            '```json\n{"themes":[{"label":"Infra","description":"Infra work","noteIds":["n-placeholder"]}]}\n```'
+        }),
+        { status: 200 }
+      );
+    }) as typeof fetch;
+
+    const prevProvider = process.env.DOCWIZ_LLM_PROVIDER;
+    const prevModel = process.env.DOCWIZ_OLLAMA_MODEL;
+
+    try {
+      process.env.DOCWIZ_LLM_PROVIDER = 'ollama';
+      process.env.DOCWIZ_OLLAMA_MODEL = 'test-model';
+
+      const io = createIo();
+      const code = await runCli(['themes', '#infra', '--save', '--json'], io.io);
+      assert.equal(code, 0);
+      const parsed = JSON.parse(io.out.join('\n')) as {
+        savedThemeRunId: string | null;
+        themes: Array<{ label: string }>;
+      };
+      assert.ok(parsed.savedThemeRunId);
+      assert.equal(parsed.themes[0]?.label, 'Infra');
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (prevProvider === undefined) delete process.env.DOCWIZ_LLM_PROVIDER;
+      else process.env.DOCWIZ_LLM_PROVIDER = prevProvider;
+      if (prevModel === undefined) delete process.env.DOCWIZ_OLLAMA_MODEL;
+      else process.env.DOCWIZ_OLLAMA_MODEL = prevModel;
+    }
+  });
+});
+
+test('find and show notes', async () => {
+  await withTempStore(async () => {
+    const capture1 = createIo();
+    await runCli(['Review', 'AWS', 'bill', '#infra', '#admin', '#question'], capture1.io);
+    const createdLine = capture1.out[0] ?? '';
+    const idMatch = /Saved note ([^\s]+)/.exec(createdLine);
+    assert.ok(idMatch);
+    const noteId = idMatch[1];
+
+    await runCli(['Buy', 'coffee', '#personal'], createIo().io);
+
+    const find = createIo();
+    const findCode = await runCli(['find', 'aws', '#infra', '--kind', 'question'], find.io);
+    assert.equal(findCode, 0);
+    assert.equal(find.out.length, 1);
+    assert.match(find.out[0], /\[question\]/);
+
+    const show = createIo();
+    const showCode = await runCli(['show', noteId], show.io);
+    assert.equal(showCode, 0);
+    assert.match(show.out.join('\n'), /Review AWS bill/);
+    assert.match(show.out.join('\n'), /kind: question/);
+    assert.match(show.out.join('\n'), /#infra #admin #question/);
+  });
+});
+
+test('show returns ambiguity error for non-unique prefix', async () => {
+  await withTempStore(async (storePath) => {
+    const now = new Date().toISOString();
+    const sql = [
+      'PRAGMA journal_mode=WAL;',
+      'CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, raw_text TEXT NOT NULL, kind TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);',
+      'CREATE TABLE IF NOT EXISTS note_tags (note_id TEXT NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (note_id, tag));',
+      `INSERT INTO notes (id, raw_text, kind, created_at, updated_at) VALUES ('abc111-one', 'First note #x', 'note', '${now}', '${now}');`,
+      `INSERT INTO notes (id, raw_text, kind, created_at, updated_at) VALUES ('abc222-two', 'Second note #y', 'note', '${now}', '${now}');`,
+      "INSERT INTO note_tags (note_id, tag) VALUES ('abc111-one', 'x');",
+      "INSERT INTO note_tags (note_id, tag) VALUES ('abc222-two', 'y');"
+    ].join('\n');
+    const seeded = spawnSync('sqlite3', ['-cmd', '.timeout 2000', storePath, sql], { encoding: 'utf8' });
+    assert.equal(seeded.status, 0, seeded.stderr);
+
+    const io = createIo();
+    const code = await runCli(['show', 'abc'], io.io);
+    assert.equal(code, 1);
+    assert.match(io.err.join('\n'), /Ambiguous note id prefix/);
+    assert.match(io.err.join('\n'), /abc111-one/);
+    assert.match(io.err.join('\n'), /abc222-two/);
+  });
+});
+
+test('bin wrapper can execute help via tsx without build', async () => {
+  const testDir = path.dirname(fileURLToPath(import.meta.url));
+  const binPath = path.resolve(testDir, '../bin/note.mjs');
+  const result = spawnSync(process.execPath, [binPath, 'help'], {
+    cwd: path.resolve(testDir, '../../..'),
+    env: process.env,
+    encoding: 'utf8'
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Usage:/);
+  assert.match(result.stdout, /--since/);
+  assert.match(result.stdout, /--json/);
+});
+
+test('bin wrapper captures piped stdin (no args and dash arg)', async () => {
+  const testDir = path.dirname(fileURLToPath(import.meta.url));
+  const repoRoot = path.resolve(testDir, '../../..');
+  const binPath = path.resolve(testDir, '../bin/note.mjs');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'docwiz-note-cli-bin-'));
+  const storePath = path.join(dir, 'notes.sqlite');
+
+  try {
+    const env = { ...process.env, DOCWIZ_NOTE_STORE_PATH: storePath };
+
+    const pipedNoArgs = spawnSync(process.execPath, [binPath], {
+      cwd: repoRoot,
+      env,
+      encoding: 'utf8',
+      input: 'Piped note one #pipe #stdin #reminder\n'
+    });
+    assert.equal(pipedNoArgs.status, 0, pipedNoArgs.stderr);
+    assert.match(pipedNoArgs.stdout, /Saved note .*\[reminder\]/);
+
+    const pipedDash = spawnSync(process.execPath, [binPath, '-'], {
+      cwd: repoRoot,
+      env,
+      encoding: 'utf8',
+      input: 'Piped note two #pipe #task\n'
+    });
+    assert.equal(pipedDash.status, 0, pipedDash.stderr);
+    assert.match(pipedDash.stdout, /Saved note .*\[task\]/);
+
+    const listed = spawnSync(process.execPath, [binPath, 'ls', '#pipe', '--json'], {
+      cwd: repoRoot,
+      env,
+      encoding: 'utf8'
+    });
+    assert.equal(listed.status, 0, listed.stderr);
+    const listedParsed = JSON.parse(listed.stdout) as Array<{ rawText: string }>;
+    assert.equal(listedParsed.length, 2);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

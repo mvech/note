@@ -1,6 +1,60 @@
 # docWiz
 
-Information-first document intelligence platform with a Notion-like web editor, cloud document sync, and an AI knowledge layer.
+CLI-first local knowledge capture tool (pivot in progress), with a longer-term goal of connected topics/themes and optional AI summarization.
+
+## Current Direction (CLI Pivot)
+
+The current implementation focus is a fast command-line note workflow:
+
+- capture notes/tasks/questions/reminders quickly via `note <text> #tags`
+- recall notes via list/search/show commands
+- preserve local history for later theme/topic summarization with LLMs
+
+### CLI v1 (current iteration)
+
+- `note <text>`: capture a note with free text and hashtags
+- `note -`: capture a note from stdin (pipe/heredoc friendly)
+- `note ls [limit] [filters...]`: list recent notes, optionally filtered by text and/or hashtags
+- `note ls ... --since <duration>`: time-window filtering (`30m`, `2h`, `7d`, `1w`)
+- `note ls ... --kind <note|task|reminder|question>`: filter by inferred kind
+- `note ls ... --long` / `--json`: human-detailed or script-friendly output
+- `note find <query>`: search by text and/or hashtags
+- `note find ... --since <duration> --kind <kind>`: filtered search
+- `note find ... --long` / `--json`: human-detailed or script-friendly output
+- `note show <id|prefix>`: show full note details
+- `note show <id|prefix> --json`: machine-readable note output
+- `note tags [--json]`: list known tags
+- `note summarize ...`: summarize selected notes via an LLM backend (provider-switchable)
+
+Example:
+
+```bash
+npm run note -- I need to remember to write an email to AWS #infra #reminder #admin
+npm run note -- - <<'EOF'
+Need to revisit IAM policy for staging deploys #infra #security
+EOF
+```
+
+Notes are stored locally in SQLite (using the system `sqlite3` binary). The CLI UX remains the priority while the schema/query layer evolves.
+
+### Use `note` directly (optional local setup)
+
+For local development, you can install the CLI command into your shell path from this repo:
+
+```bash
+npm link --workspace @docwiz/notes-cli
+note help
+echo "Quick piped note #ops" | note
+note - <<'EOF'
+Multiline note via stdin #journal
+EOF
+```
+
+This uses a dev-friendly wrapper and does not require a prebuild step.
+
+## Legacy / Earlier Prototype Direction
+
+The sections below describe the earlier web-editor and document-sync prototype architecture. They remain as reference context while the CLI pivot is implemented and the README is revised incrementally.
 
 ## Scope and Decisions (v1)
 
@@ -111,7 +165,8 @@ flowchart LR
 ├── apps/
 │   ├── frontend/           # React + TypeScript
 │   ├── api/                # TypeScript BFF/API
-│   └── workers/            # Optional local worker process (no Redis required)
+│   ├── workers/            # Optional local worker process (no Redis required)
+│   └── notes-cli/          # CLI note capture/retrieval tool (pivot in progress)
 ├── packages/
 │   ├── shared-types/       # shared TS types/contracts
 │   ├── eslint-config/
@@ -136,6 +191,102 @@ Use a single `docker-compose.yml` for local development:
 All services run in containers so local, CI, and teammate environments are consistent.
 
 ## Getting Started
+
+## CLI Quick Start (Current Pivot)
+
+```bash
+npm run note -- I need to remember to write an email to AWS #infra #reminder #admin
+npm run note -- - <<'EOF'
+Capture from stdin #ideas
+EOF
+npm run note -- ls
+npm run note -- ls #infra
+npm run note -- ls 5 aws #infra
+npm run note -- ls --kind reminder --since 7d
+npm run note -- ls --long --kind reminder
+npm run note -- find aws #infra
+npm run note -- find deploy #infra --kind question
+npm run note -- find aws --json
+npm run note -- summarize #infra --since 7d --provider ollama
+```
+
+Default local storage path:
+
+- `workspace/notes/notes.sqlite` (override with `DOCWIZ_NOTE_STORE_PATH`)
+
+Kind inference (from tags):
+
+- `#task` -> `task`
+- `#reminder` -> `reminder`
+- `#question` -> `question`
+- otherwise -> `note`
+
+## LLM Summarization (Provider-Switchable)
+
+LLM commands (current):
+
+- `note summarize [limit] [filters...] [--since Nd] [--kind K] [--provider P] [--model M] [--preset PRESET] [--prompt TEXT] [--save] [--json]`
+- `note summaries [limit] [--json]`
+- `note summary <id|prefix> [--json]`
+- `note themes [limit] [filters...] [--since Nd] [--kind K] [--provider P] [--model M] [--prompt TEXT] [--save] [--json]`
+- `note llm doctor [--provider P] [--model M] [--json]`
+
+Supported providers:
+
+- `ollama` (local)
+- `openai`
+- `gemini`
+
+Provider selection:
+
+- set `DOCWIZ_LLM_PROVIDER`
+- or pass `--provider ollama|openai|gemini`
+
+Examples:
+
+```bash
+# Local ollama
+DOCWIZ_LLM_PROVIDER=ollama npm run note -- summarize #infra --since 7d
+
+# Override provider/model per command
+npm run note -- summarize --provider ollama --model llama3.1:8b #infra
+
+# JSON output for scripting
+npm run note -- summarize #infra --since 7d --provider ollama --json
+
+# Persist a summary and recall it later
+npm run note -- summarize #infra --since 7d --provider gemini --save --json
+npm run note -- summaries
+npm run note -- summary <id>
+
+# Extract themes (JSON requested from model; parser tolerates fenced ```json blocks)
+npm run note -- themes #infra --provider gemini --save --json
+
+# Check provider connectivity/config
+npm run note -- llm doctor --provider gemini --json
+```
+
+CLI env loading:
+
+- The CLI auto-loads repo-local `.env` and `.env.local` (without overriding already-exported shell vars).
+- This makes `GEMINI_API_KEY` / `OPENAI_API_KEY` available to `note` without manually sourcing files in normal local use.
+
+Environment variables by provider:
+
+- Ollama:
+  - `DOCWIZ_LLM_PROVIDER=ollama`
+  - `OLLAMA_BASE_URL` (optional, default `http://127.0.0.1:11434`)
+  - `DOCWIZ_LLM_MODEL` or `DOCWIZ_OLLAMA_MODEL` (optional)
+- OpenAI:
+  - `DOCWIZ_LLM_PROVIDER=openai`
+  - `OPENAI_API_KEY` (required)
+  - `OPENAI_BASE_URL` (optional)
+  - `DOCWIZ_LLM_MODEL` or `OPENAI_MODEL` (optional)
+- Gemini:
+  - `DOCWIZ_LLM_PROVIDER=gemini`
+  - `GEMINI_API_KEY` (required)
+  - `GEMINI_BASE_URL` (optional)
+  - `DOCWIZ_LLM_MODEL` or `GEMINI_MODEL` (optional)
 
 ## 1) Prerequisites
 
