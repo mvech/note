@@ -240,3 +240,37 @@ Agent-facing log of work performed, decisions made, and rationale.
 - `npm run typecheck --workspace @docwiz/notes-cli` passed
 - `npm run lint --workspace @docwiz/notes-cli` passed
 - `npm run test --workspace @docwiz/notes-cli` passed (17 tests)
+
+## 2026-02-25 - Hard Cleanup After CLI Pivot
+
+### Tasks
+
+- Removed legacy web-stack code and infrastructure:
+  - `apps/api`
+  - `apps/frontend`
+  - `apps/workers`
+  - `packages/*`
+  - `infra/*`
+  - `docker-compose.yml`
+  - legacy tracked `.env`
+  - legacy `data/.gitkeep`
+- Simplified root workspace configuration to CLI-only (`apps/notes-cli`).
+- Removed obsolete root scripts for frontend/API/dev-db flows.
+- Simplified `scripts/dev-check.sh` to CLI-only gate (`typecheck`, `lint`, `test`).
+- Rebuilt `package-lock.json` after workspace deletion (`npm install`).
+- Rewrote `README.md` and `.env.example` for the CLI product.
+
+### Decisions
+
+- Do a hard delete instead of archiving the old stack to reduce confusion and maintenance overhead after the pivot.
+- Keep the existing repo/workflow files (`AGENTS.md`, `CHANGELOG.md`, `docs/DEV_DIARY.md`) and root TypeScript base config, but remove legacy path aliases tied to deleted packages.
+- Keep `scripts/ci-check.sh` and `scripts/dev-check.sh`, but make them CLI-focused so the testing loop remains stable and explicit.
+
+### Notes
+
+- `.env.local` remains ignored and is the preferred place for local LLM provider keys.
+- `README.md` no longer documents the old web editor architecture or Docker setup.
+
+### Follow-up
+
+- If we add packaging/distribution next (npm global install, binary packaging), revisit root `build` and `ci-check.sh` to include those artifacts explicitly.
