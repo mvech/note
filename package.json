@@ -7,6 +7,7 @@
     "packages/*"
   ],
   "scripts": {
+    "note": "npm run cli --workspace @docwiz/notes-cli --",
     "dev": "npm run dev --workspace @docwiz/frontend & npm run dev --workspace @docwiz/api",
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
