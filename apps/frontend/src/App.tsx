@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactElement } from 'react';
+import { Button } from './components/ui/button';
+import { Card } from './components/ui/card';
 
 type Health = {
   status: string;
@@ -380,30 +382,30 @@ export function App() {
 
       <section className="main-grid">
         <aside className="sidebar">
-          <section className="sidebar-panel">
+          <Card className="sidebar-panel">
             <h2>Workspace</h2>
             <div className="sidebar-actions">
-              <button type="button" className="new-file-button" onClick={startNewFileDraft}>
+              <Button className="new-file-button" onClick={startNewFileDraft}>
                 New
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="secondary"
                 className="upload-open-button"
+                disabled={isUploading}
                 onClick={() => {
                   setUploadMessage('');
                   filePickerRef.current?.click();
                 }}
               >
-                Open
-              </button>
-              <button
-                type="button"
+                {isUploading ? 'Opening...' : 'Open'}
+              </Button>
+              <Button
                 className="save-button"
                 onClick={saveEditorContent}
                 disabled={isSaving || (!isEditorDirty && selectedEntry !== null)}
               >
                 {isSaving ? 'Saving...' : 'Save'}
-              </button>
+              </Button>
               <input
                 ref={filePickerRef}
                 className="hidden-file-input"
@@ -422,8 +424,8 @@ export function App() {
                 <ul className="entry-list">
                   {entriesByFolder[folderName]?.map((entry) => (
                     <li key={entry.id} className={entry.id === selectedEntryId ? 'entry-selected' : undefined}>
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
                         className="entry-open"
                         onClick={() => {
                           if (!confirmDiscardChanges()) {
@@ -434,37 +436,37 @@ export function App() {
                       >
                         <strong>{entry.title}</strong>
                         <span>{entry.relativePath}</span>
-                      </button>
+                      </Button>
                     </li>
                   ))}
                 </ul>
               </section>
             ))}
-          </section>
+          </Card>
         </aside>
 
         <section className="editor-pane">
-          <section className="editor-panel">
+          <Card className="editor-panel">
             <div className="editor-header">
               <div>
                 {isLoadingEntry ? <p>Loading entry...</p> : null}
                 <p className="entry-meta">{selectedEntry ? selectedEntry.relativePath : 'draft/untitled'}</p>
               </div>
               <div className="editor-mode-toggle" role="group" aria-label="Editor mode">
-                <button
-                  type="button"
+                <Button
+                  variant="mode"
                   className={editorMode === 'edit' ? 'mode-active' : undefined}
                   onClick={() => switchEditorMode('edit')}
                 >
                   Edit
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="mode"
                   className={editorMode === 'preview' ? 'mode-active' : undefined}
                   onClick={() => switchEditorMode('preview')}
                 >
                   Preview
-                </button>
+                </Button>
               </div>
             </div>
 
@@ -500,7 +502,7 @@ export function App() {
             )}
 
             {editorMessage ? <p className="message">{editorMessage}</p> : null}
-          </section>
+          </Card>
         </section>
       </section>
     </main>
