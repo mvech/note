@@ -300,12 +300,12 @@ test('show returns ambiguity error for non-unique prefix', async () => {
     const now = new Date().toISOString();
     const sql = [
       'PRAGMA journal_mode=WAL;',
-      'CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, raw_text TEXT NOT NULL, kind TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);',
-      'CREATE TABLE IF NOT EXISTS note_tags (note_id TEXT NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (note_id, tag));',
-      `INSERT INTO notes (id, raw_text, kind, created_at, updated_at) VALUES ('abc111-one', 'First note #x', 'note', '${now}', '${now}');`,
-      `INSERT INTO notes (id, raw_text, kind, created_at, updated_at) VALUES ('abc222-two', 'Second note #y', 'note', '${now}', '${now}');`,
-      "INSERT INTO note_tags (note_id, tag) VALUES ('abc111-one', 'x');",
-      "INSERT INTO note_tags (note_id, tag) VALUES ('abc222-two', 'y');"
+      'CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NULL, content TEXT NOT NULL, source_type TEXT NOT NULL, source_uri TEXT NULL, metadata_json TEXT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);',
+      'CREATE TABLE IF NOT EXISTS item_tags (item_id TEXT NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (item_id, tag));',
+      `INSERT INTO items (id, kind, title, content, source_type, source_uri, metadata_json, created_at, updated_at) VALUES ('abc111-one', 'note', NULL, 'First note #x', 'cli', NULL, NULL, '${now}', '${now}');`,
+      `INSERT INTO items (id, kind, title, content, source_type, source_uri, metadata_json, created_at, updated_at) VALUES ('abc222-two', 'note', NULL, 'Second note #y', 'cli', NULL, NULL, '${now}', '${now}');`,
+      "INSERT INTO item_tags (item_id, tag) VALUES ('abc111-one', 'x');",
+      "INSERT INTO item_tags (item_id, tag) VALUES ('abc222-two', 'y');"
     ].join('\n');
     const seeded = spawnSync('sqlite3', ['-cmd', '.timeout 2000', storePath, sql], { encoding: 'utf8' });
     assert.equal(seeded.status, 0, seeded.stderr);
@@ -415,6 +415,186 @@ test('edit rejects empty content and no-op edits', async () => {
     });
     assert.equal(emptyCode, 1);
     assert.match(emptyIo.err.join('\n'), /empty/);
+  });
+});
+
+test('migrate notes-to-items migrates legacy notes and is idempotent', async () => {
+  await withTempStore(async (storePath) => {
+    const now = new Date().toISOString();
+    const sql = [
+      'PRAGMA journal_mode=WAL;',
+      'CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, raw_text TEXT NOT NULL, kind TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);',
+      'CREATE TABLE IF NOT EXISTS note_tags (note_id TEXT NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (note_id, tag));',
+      `INSERT INTO notes (id, raw_text, kind, created_at, updated_at) VALUES ('legacy-1', 'Legacy reminder #ops #reminder', 'reminder', '${now}', '${now}');`,
+      "INSERT INTO note_tags (note_id, tag) VALUES ('legacy-1', 'ops');",
+      "INSERT INTO note_tags (note_id, tag) VALUES ('legacy-1', 'reminder');"
+    ].join('\n');
+    const seeded = spawnSync('sqlite3', ['-cmd', '.timeout 2000', storePath, sql], { encoding: 'utf8' });
+    assert.equal(seeded.status, 0, seeded.stderr);
+
+    const beforeIo = createIo();
+    const beforeCode = await runCli(['ls', '--json'], beforeIo.io);
+    assert.equal(beforeCode, 0);
+    assert.deepEqual(JSON.parse(beforeIo.out.join('\n')), []);
+
+    const migrateIo = createIo();
+    const migrateCode = await runCli(['migrate', 'notes-to-items', '--json'], migrateIo.io);
+    assert.equal(migrateCode, 0);
+    const migrated = JSON.parse(migrateIo.out.join('\n')) as { migratedCount: number; skippedCount: number };
+    assert.equal(migrated.migratedCount, 1);
+    assert.equal(migrated.skippedCount, 0);
+
+    const afterIo = createIo();
+    const afterCode = await runCli(['ls', '--json'], afterIo.io);
+    assert.equal(afterCode, 0);
+    const notes = JSON.parse(afterIo.out.join('\n')) as Array<{ kind: string; tags: string[] }>;
+    assert.equal(notes.length, 1);
+    assert.equal(notes[0].kind, 'reminder');
+    assert.ok(notes[0].tags.includes('ops'));
+
+    const migrateAgainIo = createIo();
+    const migrateAgainCode = await runCli(['migrate', 'notes-to-items', '--json'], migrateAgainIo.io);
+    assert.equal(migrateAgainCode, 0);
+    const migratedAgain = JSON.parse(migrateAgainIo.out.join('\n')) as { migratedCount: number; skippedCount: number };
+    assert.equal(migratedAgain.migratedCount, 0);
+    assert.equal(migratedAgain.skippedCount, 1);
+  });
+});
+
+test('import md imports a single markdown file and items show returns details', async () => {
+  await withTempStore(async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'docwiz-import-md-'));
+    const filePath = path.join(dir, 'architecture.md');
+    await fs.writeFile(filePath, '# Architecture Notes\n\nDecision draft for API gateway. #architecture #decision\n', 'utf8');
+
+    try {
+      const importIo = createIo();
+      const importCode = await runCli(['import', 'md', filePath, '--json'], importIo.io);
+      assert.equal(importCode, 0);
+      const importParsed = JSON.parse(importIo.out.join('\n')) as {
+        importedCount: number;
+        skippedCount: number;
+        items: Array<{ id: string; kind: string; title: string | null; tags: string[]; metadataJson: string | null }>;
+      };
+      assert.equal(importParsed.importedCount, 1);
+      assert.equal(importParsed.skippedCount, 0);
+      assert.equal(importParsed.items[0].kind, 'document');
+      assert.equal(importParsed.items[0].title, 'Architecture Notes');
+      assert.deepEqual(importParsed.items[0].tags, ['architecture', 'decision']);
+      assert.match(importParsed.items[0].metadataJson ?? '', /fileHashSha256/);
+
+      const showIo = createIo();
+      const showCode = await runCli(['items', 'show', importParsed.items[0].id, '--json'], showIo.io);
+      assert.equal(showCode, 0);
+      const shown = JSON.parse(showIo.out.join('\n')) as { sourceType: string; sourceUri: string; content: string };
+      assert.equal(shown.sourceType, 'import_md');
+      assert.equal(shown.sourceUri, filePath);
+      assert.match(shown.content, /Decision draft/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+test('import md imports directories and items ls supports query/tag/kind filters', async () => {
+  await withTempStore(async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'docwiz-import-dir-'));
+    await fs.mkdir(path.join(dir, 'nested'));
+    await fs.writeFile(path.join(dir, 'one.md'), '# Infra\nAWS invoice follow-up #infra #admin\n', 'utf8');
+    await fs.writeFile(path.join(dir, 'nested', 'two.md'), 'Latency investigation #infra #question\n', 'utf8');
+    await fs.writeFile(path.join(dir, 'ignore.txt'), 'not markdown', 'utf8');
+
+    try {
+      const importIo = createIo();
+      const importCode = await runCli(['import', 'md', dir], importIo.io);
+      assert.equal(importCode, 0);
+      assert.match(importIo.out.join('\n'), /Imported 2 markdown items/);
+
+      const listIo = createIo();
+      const listCode = await runCli(['items', 'ls', '#infra', '--kind', 'document', '--json'], listIo.io);
+      assert.equal(listCode, 0);
+      const listed = JSON.parse(listIo.out.join('\n')) as Array<{ id: string; kind: string; tags: string[] }>;
+      assert.equal(listed.length, 2);
+      assert.ok(listed.every((item) => item.kind === 'document'));
+      assert.ok(listed.every((item) => item.tags.includes('infra')));
+
+      const findIo = createIo();
+      const findCode = await runCli(['items', 'ls', 'latency', '#infra', '--json'], findIo.io);
+      assert.equal(findCode, 0);
+      const filtered = JSON.parse(findIo.out.join('\n')) as Array<{ content: string }>;
+      assert.equal(filtered.length, 1);
+      assert.match(filtered[0].content, /Latency investigation/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+test('items show returns ambiguity error for non-unique prefix', async () => {
+  await withTempStore(async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'docwiz-import-ambig-'));
+    await fs.writeFile(path.join(dir, 'a.md'), 'A content #x', 'utf8');
+    await fs.writeFile(path.join(dir, 'b.md'), 'B content #y', 'utf8');
+
+    try {
+      const imported = createIo();
+      await runCli(['import', 'md', dir, '--json'], imported.io);
+      const parsed = JSON.parse(imported.out.join('\n')) as { items: Array<{ id: string }> };
+      assert.equal(parsed.items.length, 2);
+      const prefix = parsed.items[0].id.slice(0, 2);
+
+      const io = createIo();
+      const code = await runCli(['items', 'show', prefix], io.io);
+      assert.equal(code, 1);
+      assert.match(io.err.join('\n'), /Ambiguous item id prefix|Item not found/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+test('import md skips duplicates by source_uri + file hash and imports changed file as new item', async () => {
+  await withTempStore(async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'docwiz-import-dedupe-'));
+    const filePath = path.join(dir, 'dedupe.md');
+    await fs.writeFile(filePath, '# Dedupe\nsame content #x\n', 'utf8');
+
+    try {
+      const firstIo = createIo();
+      const firstCode = await runCli(['import', 'md', filePath, '--json'], firstIo.io);
+      assert.equal(firstCode, 0);
+      const firstParsed = JSON.parse(firstIo.out.join('\n')) as { importedCount: number; skippedCount: number };
+      assert.equal(firstParsed.importedCount, 1);
+      assert.equal(firstParsed.skippedCount, 0);
+
+      const secondIo = createIo();
+      const secondCode = await runCli(['import', 'md', filePath, '--json'], secondIo.io);
+      assert.equal(secondCode, 0);
+      const secondParsed = JSON.parse(secondIo.out.join('\n')) as {
+        importedCount: number;
+        skippedCount: number;
+        skipped: Array<{ reason: string }>;
+      };
+      assert.equal(secondParsed.importedCount, 0);
+      assert.equal(secondParsed.skippedCount, 1);
+      assert.equal(secondParsed.skipped[0]?.reason, 'duplicate_source_and_hash');
+
+      await fs.writeFile(filePath, '# Dedupe\nchanged content #x #y\n', 'utf8');
+
+      const thirdIo = createIo();
+      const thirdCode = await runCli(['import', 'md', filePath, '--json'], thirdIo.io);
+      assert.equal(thirdCode, 0);
+      const thirdParsed = JSON.parse(thirdIo.out.join('\n')) as { importedCount: number; skippedCount: number };
+      assert.equal(thirdParsed.importedCount, 1);
+      assert.equal(thirdParsed.skippedCount, 0);
+
+      const itemsIo = createIo();
+      await runCli(['items', 'ls', '--json'], itemsIo.io);
+      const items = JSON.parse(itemsIo.out.join('\n')) as Array<{ sourceUri: string }>;
+      assert.equal(items.filter((item) => item.sourceUri === filePath).length, 2);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

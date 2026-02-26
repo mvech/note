@@ -306,3 +306,92 @@ Agent-facing log of work performed, decisions made, and rationale.
 - `npm run typecheck --workspace @docwiz/notes-cli` passed
 - `npm run lint --workspace @docwiz/notes-cli` passed
 - `npm run test --workspace @docwiz/notes-cli` passed (21 tests)
+
+## 2026-02-26 - Items Foundation (Parallel to Notes) + Markdown Import
+
+### Tasks
+
+- Added parallel `items` storage foundation in SQLite:
+  - `items`
+  - `item_tags`
+- Added item store methods:
+  - `addItem(...)`
+  - `listItems()`
+  - `findItems(query)`
+  - `getItemById(...)`
+- Added CLI commands:
+  - `note import md <file|dir> [--json]`
+  - `note items ls ...`
+  - `note items show <id|prefix>`
+- Added markdown import behavior:
+  - recursive directory import for `*.md`
+  - item title derived from first markdown heading (`# ...`)
+  - tag extraction from markdown content
+  - source provenance (`sourceType=import_md`, `sourceUri=<absolute path>`)
+- Added integration coverage for import + item list/show flows.
+
+### Decisions
+
+- Keep `items` additive and parallel to existing `notes` for this slice (no migration yet).
+- Keep existing note commands and LLM commands unchanged to avoid breaking the current daily workflow.
+- Reuse in-process text/tag filtering for items (same pattern as notes) until scale/performance justifies SQL pushdown.
+- For imports, store raw markdown as-is in `items.content` and derive title/tags separately.
+
+### Test Results
+
+- `npm run typecheck --workspace @docwiz/notes-cli` passed
+- `npm run lint --workspace @docwiz/notes-cli` passed
+- `npm run test --workspace @docwiz/notes-cli` passed (24 tests)
+- `npm run check` passed (`dev-check passed`)
+
+### Smoke Validation
+
+- Real CLI wrapper run succeeded for:
+  - `note import md <dir> --json`
+  - `note items ls --json`
+  - `note items show <id> --json`
+
+### Follow-up (same slice)
+
+- Added markdown import dedupe in CLI import path:
+  - skip when an existing `import_md` item matches `sourceUri + fileHashSha256`
+  - changed files import as a new snapshot
+- Store import file hash in `items.metadataJson` for imported markdown items.
+- Verified against a real Notion export re-import:
+  - `importedCount=0`
+  - `skippedCount=41`
+
+## 2026-02-26 - Direct Switch: `note` Commands Now Use `items(kind=note)`
+
+### Tasks
+
+- Switched note capture path (`note <text>`) to write `items(kind=note)` instead of legacy `notes`.
+- Switched note command flows to item-backed notes:
+  - `note ls`
+  - `note find`
+  - `note show`
+  - `note edit`
+  - `note rm`
+  - `note tags`
+- Kept user-facing note UX unchanged while changing storage backend.
+- Added `note migrate notes-to-items [--json]` for one-time migration of legacy `notes` rows.
+- Made migration idempotent by storing `migratedFromLegacyNoteId` in item metadata and skipping already-migrated rows.
+- Updated summary retrieval compatibility so saved summaries can resolve linked notes from both legacy `notes` and new note-items.
+
+### Decisions
+
+- Accept direct switch during development (no shadow mode) to reduce continued split-model complexity.
+- Preserve legacy `notes` tables temporarily only for migration and compatibility reads.
+- Keep `items.kind='note'` as the broad item type and infer note subtype (`note/task/reminder/question`) from tags.
+
+### Test Results
+
+- `npm run typecheck --workspace @docwiz/notes-cli` passed
+- `npm run lint --workspace @docwiz/notes-cli` passed
+- `npm run test --workspace @docwiz/notes-cli` passed (26 tests)
+
+### Notes
+
+- Existing users/dev data in legacy `notes` storage should run:
+  - `note migrate notes-to-items`
+  before expecting `note ls/find/...` to surface old notes.

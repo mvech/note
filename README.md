@@ -1,12 +1,12 @@
 # docWiz
 
-`docWiz` is a CLI-first local note capture and recall tool.
+`docWiz` is a CLI-first local note capture and recall tool that is evolving into a broader local knowledge base.
 
 The current product is a fast command-line workflow for capturing notes, tasks, reminders, and questions, then recalling and summarizing them with optional LLM backends.
 
 ## Current Scope
 
-- Local-first note capture via `note ...`
+- Local-first note capture via `note ...` (stored as `items(kind=note)`)
 - SQLite-backed storage (uses the system `sqlite3` CLI)
 - Tag-based and text-based recall
 - Provider-switchable LLM summarization/themes (`ollama`, `openai`, `gemini`)
@@ -84,6 +84,26 @@ note rm <id-or-prefix> --yes
 note tags
 ```
 
+Imported knowledge items (parallel foundation):
+
+```bash
+note import md ./docs
+note items ls
+note items ls --kind document --json
+note items ls #architecture decision
+note items show <item-id-or-prefix>
+```
+
+`note import md` dedupes by `sourceUri + file hash`:
+
+- re-importing unchanged markdown files is skipped
+- if a file changes, a new item snapshot is imported
+
+Note model status:
+
+- `note` commands now operate on `items` filtered to `kind=note`
+- older legacy `notes` rows can be migrated with `note migrate notes-to-items`
+
 Kinds are inferred from tags:
 
 - `#task` -> `task`
@@ -114,6 +134,10 @@ note themes [limit] [filters...] [--since Nd] [--kind K] [--provider P] [--model
 note llm doctor [--provider P] [--model M] [--json]
 note edit <id|prefix>
 note rm <id|prefix> [--yes] [--json]
+note import md <file|dir> [--json]
+note items ls [limit] [filters...] [--since Nd] [--kind K] [--long|--json]
+note items show <id|prefix> [--json]
+note migrate notes-to-items [--json]
 ```
 
 Examples:
@@ -135,6 +159,13 @@ note llm doctor --provider gemini --json
 # Housekeeping
 note edit <note-id>
 note rm <note-id> --yes
+
+# Import markdown into the generalized items store
+note import md ./knowledge --json
+note items ls --kind document
+
+# Migrate legacy note rows (old storage model) into items(kind=note)
+note migrate notes-to-items --json
 ```
 
 ## Environment Configuration
