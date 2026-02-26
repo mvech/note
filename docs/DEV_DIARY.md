@@ -274,3 +274,35 @@ Agent-facing log of work performed, decisions made, and rationale.
 ### Follow-up
 
 - If we add packaging/distribution next (npm global install, binary packaging), revisit root `build` and `ci-check.sh` to include those artifacts explicitly.
+
+## 2026-02-25 - Housekeeping Commands (`note rm`, `note edit`)
+
+### Tasks
+
+- Added `note rm <id|prefix>` with:
+  - prefix resolution / ambiguity handling
+  - confirmation prompt by default
+  - `--yes` / `-y` for non-interactive use
+  - optional `--json` output
+- Added `note edit <id|prefix>` with:
+  - `$VISUAL` / `$EDITOR` editor workflow (fallback `vi`)
+  - temp-file edit roundtrip
+  - no-op detection
+  - empty-edit rejection
+  - tag/kind re-parsing and `updatedAt` update on save
+- Added SQLite store mutations:
+  - `updateNote(...)`
+  - `deleteNote(...)`
+- Added integration coverage for delete and edit command behavior.
+
+### Decisions
+
+- Keep delete confirmation in the CLI (not store layer) so storage remains non-interactive and reusable.
+- Add small dependency injection seams in `runCli(...)` for confirmation/editor behavior to keep integration tests deterministic without spawning real editors.
+- On delete, also remove rows from `note_tags`, `summary_notes`, and `theme_run_notes`; summaries/theme runs remain as historical artifacts, but note links are cleaned up.
+
+### Test Results
+
+- `npm run typecheck --workspace @docwiz/notes-cli` passed
+- `npm run lint --workspace @docwiz/notes-cli` passed
+- `npm run test --workspace @docwiz/notes-cli` passed (21 tests)

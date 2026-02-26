@@ -244,6 +244,43 @@ export class SqliteNoteStore implements NoteStore {
     return { status: 'ambiguous', matches: prefixMatches.slice(0, 10) };
   }
 
+  async updateNote(id: string, rawText: string, tags: string[], kind: NoteKind): Promise<NoteRecord> {
+    this.init();
+    const existing = await this.getById(id);
+    if (existing.status !== 'found') {
+      throw new Error(`Note not found: ${id}`);
+    }
+    const updatedAt = nowIso();
+    const statements = [
+      'BEGIN;',
+      `UPDATE notes SET raw_text = ${sqlString(rawText)}, kind = ${sqlString(kind)}, updated_at = ${sqlString(updatedAt)} WHERE id = ${sqlString(id)};`,
+      `DELETE FROM note_tags WHERE note_id = ${sqlString(id)};`,
+      ...tags.map((tag) => `INSERT INTO note_tags (note_id, tag) VALUES (${sqlString(id)}, ${sqlString(tag)});`),
+      'COMMIT;'
+    ];
+    runSqlite(this.dbPath, statements.join('\n'));
+    return {
+      ...existing.note,
+      rawText,
+      tags,
+      kind,
+      updatedAt
+    };
+  }
+
+  async deleteNote(id: string): Promise<void> {
+    this.init();
+    const statements = [
+      'BEGIN;',
+      `DELETE FROM note_tags WHERE note_id = ${sqlString(id)};`,
+      `DELETE FROM summary_notes WHERE note_id = ${sqlString(id)};`,
+      `DELETE FROM theme_run_notes WHERE note_id = ${sqlString(id)};`,
+      `DELETE FROM notes WHERE id = ${sqlString(id)};`,
+      'COMMIT;'
+    ];
+    runSqlite(this.dbPath, statements.join('\n'));
+  }
+
   async listTags(): Promise<Array<{ tag: string; count: number }>> {
     this.init();
     const sql = `SELECT tag, COUNT(*) AS count FROM note_tags GROUP BY tag ORDER BY count DESC, tag ASC;`;
