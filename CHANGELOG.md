@@ -18,3 +18,6 @@ This changelog is for human-readable summaries of changes landed on `develop`.
 - Added `note llm doctor` for provider connectivity/config checks.
 - Added CLI auto-loading of repo-local `.env` and `.env.local` for local provider keys (without overriding exported env vars).
 - Added/expanded notes-cli unit and integration tests, including live Gemini smoke validation during development.
+- Unified the CLI command UX by removing the `note items ...` namespace; browsing and retrieval now use `note ls/find/show` with `--kind` filters for non-note content.
+- Extended `note edit` and `note rm` to work consistently across all item types (notes and imported documents).
+- Removed legacy `notes` table migration compatibility (`note migrate notes-to-items`) and old note-table code paths now that active data is fully item-backed.

@@ -10,11 +10,6 @@ export type NoteRecord = {
   updatedAt: string;
 };
 
-export type GetByIdResult =
-  | { status: 'found'; note: NoteRecord }
-  | { status: 'not_found' }
-  | { status: 'ambiguous'; matches: NoteRecord[] };
-
 export type ItemRecord = {
   id: string;
   kind: ItemKind;
@@ -71,12 +66,6 @@ export type ThemeRunRecord = {
 };
 
 export interface NoteStore {
-  add(rawText: string, tags: string[], kind: NoteKind): Promise<NoteRecord>;
-  listAll(): Promise<NoteRecord[]>;
-  find(query: string): Promise<NoteRecord[]>;
-  getById(idOrPrefix: string): Promise<GetByIdResult>;
-  updateNote(id: string, rawText: string, tags: string[], kind: NoteKind): Promise<NoteRecord>;
-  deleteNote(id: string): Promise<void>;
   addItem(input: {
     kind: ItemKind;
     title: string | null;

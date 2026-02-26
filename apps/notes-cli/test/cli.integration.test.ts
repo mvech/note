@@ -100,7 +100,7 @@ test('output modes support --long and --json on ls/find/show/tags', async () => 
     assert.equal(findJsonCode, 0);
     const findJsonParsed = JSON.parse(findJson.out.join('\n')) as Array<{ id: string; kind: string }>;
     assert.equal(findJsonParsed.length, 1);
-    assert.equal(findJsonParsed[0].kind, 'question');
+    assert.equal(findJsonParsed[0].kind, 'note');
 
     const showJson = createIo();
     const showJsonCode = await runCli(['show', id!, '--json'], showJson.io);
@@ -313,7 +313,7 @@ test('show returns ambiguity error for non-unique prefix', async () => {
     const io = createIo();
     const code = await runCli(['show', 'abc'], io.io);
     assert.equal(code, 1);
-    assert.match(io.err.join('\n'), /Ambiguous note id prefix/);
+    assert.match(io.err.join('\n'), /Ambiguous item id prefix/);
     assert.match(io.err.join('\n'), /abc111-one/);
     assert.match(io.err.join('\n'), /abc222-two/);
   });
@@ -418,50 +418,21 @@ test('edit rejects empty content and no-op edits', async () => {
   });
 });
 
-test('migrate notes-to-items migrates legacy notes and is idempotent', async () => {
-  await withTempStore(async (storePath) => {
-    const now = new Date().toISOString();
-    const sql = [
-      'PRAGMA journal_mode=WAL;',
-      'CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, raw_text TEXT NOT NULL, kind TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);',
-      'CREATE TABLE IF NOT EXISTS note_tags (note_id TEXT NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (note_id, tag));',
-      `INSERT INTO notes (id, raw_text, kind, created_at, updated_at) VALUES ('legacy-1', 'Legacy reminder #ops #reminder', 'reminder', '${now}', '${now}');`,
-      "INSERT INTO note_tags (note_id, tag) VALUES ('legacy-1', 'ops');",
-      "INSERT INTO note_tags (note_id, tag) VALUES ('legacy-1', 'reminder');"
-    ].join('\n');
-    const seeded = spawnSync('sqlite3', ['-cmd', '.timeout 2000', storePath, sql], { encoding: 'utf8' });
-    assert.equal(seeded.status, 0, seeded.stderr);
+test('migrate command is rejected after legacy compatibility removal', async () => {
+  await withTempStore(async () => {
+    const io = createIo();
+    const code = await runCli(['migrate', 'notes-to-items'], io.io);
+    assert.equal(code, 1);
+    assert.match(io.err.join('\n'), /migrate.*removed/i);
 
-    const beforeIo = createIo();
-    const beforeCode = await runCli(['ls', '--json'], beforeIo.io);
-    assert.equal(beforeCode, 0);
-    assert.deepEqual(JSON.parse(beforeIo.out.join('\n')), []);
-
-    const migrateIo = createIo();
-    const migrateCode = await runCli(['migrate', 'notes-to-items', '--json'], migrateIo.io);
-    assert.equal(migrateCode, 0);
-    const migrated = JSON.parse(migrateIo.out.join('\n')) as { migratedCount: number; skippedCount: number };
-    assert.equal(migrated.migratedCount, 1);
-    assert.equal(migrated.skippedCount, 0);
-
-    const afterIo = createIo();
-    const afterCode = await runCli(['ls', '--json'], afterIo.io);
-    assert.equal(afterCode, 0);
-    const notes = JSON.parse(afterIo.out.join('\n')) as Array<{ kind: string; tags: string[] }>;
-    assert.equal(notes.length, 1);
-    assert.equal(notes[0].kind, 'reminder');
-    assert.ok(notes[0].tags.includes('ops'));
-
-    const migrateAgainIo = createIo();
-    const migrateAgainCode = await runCli(['migrate', 'notes-to-items', '--json'], migrateAgainIo.io);
-    assert.equal(migrateAgainCode, 0);
-    const migratedAgain = JSON.parse(migrateAgainIo.out.join('\n')) as { migratedCount: number; skippedCount: number };
-    assert.equal(migratedAgain.migratedCount, 0);
-    assert.equal(migratedAgain.skippedCount, 1);
+    const lsIo = createIo();
+    const lsCode = await runCli(['ls', '--json'], lsIo.io);
+    assert.equal(lsCode, 0);
+    assert.deepEqual(JSON.parse(lsIo.out.join('\n')), []);
   });
 });
 
-test('import md imports a single markdown file and items show returns details', async () => {
+test('import md imports a single markdown file and show returns item details', async () => {
   await withTempStore(async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'docwiz-import-md-'));
     const filePath = path.join(dir, 'architecture.md');
@@ -484,7 +455,7 @@ test('import md imports a single markdown file and items show returns details', 
       assert.match(importParsed.items[0].metadataJson ?? '', /fileHashSha256/);
 
       const showIo = createIo();
-      const showCode = await runCli(['items', 'show', importParsed.items[0].id, '--json'], showIo.io);
+      const showCode = await runCli(['show', importParsed.items[0].id, '--json'], showIo.io);
       assert.equal(showCode, 0);
       const shown = JSON.parse(showIo.out.join('\n')) as { sourceType: string; sourceUri: string; content: string };
       assert.equal(shown.sourceType, 'import_md');
@@ -496,7 +467,7 @@ test('import md imports a single markdown file and items show returns details', 
   });
 });
 
-test('import md imports directories and items ls supports query/tag/kind filters', async () => {
+test('import md imports directories and ls/find support unified item browsing with --kind filters', async () => {
   await withTempStore(async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'docwiz-import-dir-'));
     await fs.mkdir(path.join(dir, 'nested'));
@@ -511,7 +482,7 @@ test('import md imports directories and items ls supports query/tag/kind filters
       assert.match(importIo.out.join('\n'), /Imported 2 markdown items/);
 
       const listIo = createIo();
-      const listCode = await runCli(['items', 'ls', '#infra', '--kind', 'document', '--json'], listIo.io);
+      const listCode = await runCli(['ls', '#infra', '--kind', 'document', '--json'], listIo.io);
       assert.equal(listCode, 0);
       const listed = JSON.parse(listIo.out.join('\n')) as Array<{ id: string; kind: string; tags: string[] }>;
       assert.equal(listed.length, 2);
@@ -519,7 +490,7 @@ test('import md imports directories and items ls supports query/tag/kind filters
       assert.ok(listed.every((item) => item.tags.includes('infra')));
 
       const findIo = createIo();
-      const findCode = await runCli(['items', 'ls', 'latency', '#infra', '--json'], findIo.io);
+      const findCode = await runCli(['find', 'latency', '#infra', '--kind', 'document', '--json'], findIo.io);
       assert.equal(findCode, 0);
       const filtered = JSON.parse(findIo.out.join('\n')) as Array<{ content: string }>;
       assert.equal(filtered.length, 1);
@@ -530,7 +501,7 @@ test('import md imports directories and items ls supports query/tag/kind filters
   });
 });
 
-test('items show returns ambiguity error for non-unique prefix', async () => {
+test('show returns ambiguity error for non-unique item prefix', async () => {
   await withTempStore(async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'docwiz-import-ambig-'));
     await fs.writeFile(path.join(dir, 'a.md'), 'A content #x', 'utf8');
@@ -544,9 +515,9 @@ test('items show returns ambiguity error for non-unique prefix', async () => {
       const prefix = parsed.items[0].id.slice(0, 2);
 
       const io = createIo();
-      const code = await runCli(['items', 'show', prefix], io.io);
+      const code = await runCli(['show', prefix], io.io);
       assert.equal(code, 1);
-      assert.match(io.err.join('\n'), /Ambiguous item id prefix|Item not found/);
+      assert.match(io.err.join('\n'), /Ambiguous item id prefix/);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -589,9 +560,45 @@ test('import md skips duplicates by source_uri + file hash and imports changed f
       assert.equal(thirdParsed.skippedCount, 0);
 
       const itemsIo = createIo();
-      await runCli(['items', 'ls', '--json'], itemsIo.io);
+      await runCli(['ls', '--kind', 'document', '--json'], itemsIo.io);
       const items = JSON.parse(itemsIo.out.join('\n')) as Array<{ sourceUri: string }>;
       assert.equal(items.filter((item) => item.sourceUri === filePath).length, 2);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+test('edit and rm work for imported document items', async () => {
+  await withTempStore(async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'docwiz-item-edit-rm-'));
+    const filePath = path.join(dir, 'doc.md');
+    await fs.writeFile(filePath, '# Imported Doc\noriginal body #arch\n', 'utf8');
+    try {
+      const importedIo = createIo();
+      await runCli(['import', 'md', filePath, '--json'], importedIo.io);
+      const imported = JSON.parse(importedIo.out.join('\n')) as { items: Array<{ id: string }> };
+      const id = imported.items[0]?.id;
+      assert.ok(id);
+
+      const editIo = createIo();
+      const editCode = await runCli(['edit', id!], editIo.io, {
+        editTextInEditor: async () => '# Imported Doc\nedited body #architecture #decision\n'
+      });
+      assert.equal(editCode, 0);
+      assert.match(editIo.out.join('\n'), /Updated item .* \[document\]/);
+
+      const showIo = createIo();
+      await runCli(['show', id!, '--json'], showIo.io);
+      const shown = JSON.parse(showIo.out.join('\n')) as { content: string; tags: string[]; itemKind?: string; kind?: string };
+      const content = 'content' in shown ? shown.content : '';
+      assert.match(content, /edited body/);
+
+      const rmIo = createIo();
+      const rmCode = await runCli(['rm', id!, '--yes', '--json'], rmIo.io);
+      assert.equal(rmCode, 0);
+      const rmParsed = JSON.parse(rmIo.out.join('\n')) as { deleted: boolean };
+      assert.equal(rmParsed.deleted, true);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

@@ -390,8 +390,56 @@ Agent-facing log of work performed, decisions made, and rationale.
 - `npm run lint --workspace @docwiz/notes-cli` passed
 - `npm run test --workspace @docwiz/notes-cli` passed (26 tests)
 
+## 2026-02-26 - CLI UX Cleanup: Remove `note items` Namespace
+
+### Tasks
+
+- Removed `note items ls` and `note items show` from the CLI surface.
+- Unified command UX under:
+  - `note ls`
+  - `note find`
+  - `note show`
+  - `note edit`
+  - `note rm`
+- Kept `note <text>` as the fast default note capture path.
+- Updated `show`/`edit`/`rm` to work across all item types (notes, imported documents, etc.).
+- Updated tests to reflect unified item-backed output and ambiguity messaging.
+- Updated `README.md` examples and command reference to remove `note items ...`.
+
+### Decisions
+
+- Treat `items` as an internal model, not a user-facing command namespace.
+- Keep note-specific subtype UX (`task`, `reminder`, `question`) available via `--kind` filters, while item JSON remains canonical (`kind: "note"` for note items).
+- Allow editing/removing imported documents and other item kinds to support a living knowledge base instead of a read-only import archive.
+
+### Test Results
+
+- `npm run typecheck --workspace @docwiz/notes-cli` passed
+- `npm run lint --workspace @docwiz/notes-cli` passed
+- `npm run test --workspace @docwiz/notes-cli` passed (27 tests)
+
+## 2026-02-26 - Remove Legacy `notes` Compatibility (Development Cleanup)
+
+### Tasks
+
+- Removed legacy `note migrate notes-to-items` CLI command.
+- Removed legacy `notes` / `note_tags` table initialization from SQLite store setup.
+- Removed unused legacy note-store methods and types (`add/listAll/find/getById/updateNote/deleteNote`).
+- Removed summary note resolution fallback to legacy `notes`; summaries now resolve note links from item-backed notes only.
+- Deleted migration integration coverage and updated docs to remove migration instructions.
+
+### Decisions
+
+- Drop backward compatibility for legacy `notes` tables entirely because all active data has already been migrated and the project is still in development.
+- Keep `summary_notes` / `theme_run_notes` table names unchanged for now (they still link to note-item IDs), to avoid churn without user-visible benefit.
+
+### Test Results
+
+- `npm run typecheck --workspace @docwiz/notes-cli` passed
+- `npm run lint --workspace @docwiz/notes-cli` passed
+- `npm run test --workspace @docwiz/notes-cli` passed (27 tests; includes regression coverage for removed `migrate` command)
+- `npm run check` passed (`dev-check passed`)
+
 ### Notes
 
-- Existing users/dev data in legacy `notes` storage should run:
-  - `note migrate notes-to-items`
-  before expecting `note ls/find/...` to surface old notes.
+- Added an explicit `note migrate` rejection path after command removal to prevent accidental note capture (`note migrate ...` would otherwise fall through to default note creation).

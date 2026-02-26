@@ -74,7 +74,9 @@ Recall:
 
 ```bash
 note ls
+note ls --kind note
 note ls #infra
+note ls --kind document
 note ls 10 #infra --since 7d
 note ls --kind reminder --long
 note find aws #infra --json
@@ -84,14 +86,14 @@ note rm <id-or-prefix> --yes
 note tags
 ```
 
-Imported knowledge items (parallel foundation):
+Imported knowledge items:
 
 ```bash
 note import md ./docs
-note items ls
-note items ls --kind document --json
-note items ls #architecture decision
-note items show <item-id-or-prefix>
+note ls --kind document
+note ls --kind document --json
+note find #architecture decision --kind document
+note show <item-id-or-prefix>
 ```
 
 `note import md` dedupes by `sourceUri + file hash`:
@@ -99,10 +101,12 @@ note items show <item-id-or-prefix>
 - re-importing unchanged markdown files is skipped
 - if a file changes, a new item snapshot is imported
 
-Note model status:
+Storage model status:
 
-- `note` commands now operate on `items` filtered to `kind=note`
-- older legacy `notes` rows can be migrated with `note migrate notes-to-items`
+- all content is stored as `items`
+- `note <text>` creates an item with `kind=note`
+- `note ls/find/show/edit/rm` operate on unified items
+- use `--kind note` for note-only views
 
 Kinds are inferred from tags:
 
@@ -135,9 +139,6 @@ note llm doctor [--provider P] [--model M] [--json]
 note edit <id|prefix>
 note rm <id|prefix> [--yes] [--json]
 note import md <file|dir> [--json]
-note items ls [limit] [filters...] [--since Nd] [--kind K] [--long|--json]
-note items show <id|prefix> [--json]
-note migrate notes-to-items [--json]
 ```
 
 Examples:
@@ -160,12 +161,10 @@ note llm doctor --provider gemini --json
 note edit <note-id>
 note rm <note-id> --yes
 
-# Import markdown into the generalized items store
+# Import markdown into the knowledge base
 note import md ./knowledge --json
-note items ls --kind document
+note ls --kind document
 
-# Migrate legacy note rows (old storage model) into items(kind=note)
-note migrate notes-to-items --json
 ```
 
 ## Environment Configuration
