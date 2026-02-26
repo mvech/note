@@ -56,6 +56,8 @@ export interface NoteStore {
   listAll(): Promise<NoteRecord[]>;
   find(query: string): Promise<NoteRecord[]>;
   getById(idOrPrefix: string): Promise<GetByIdResult>;
+  updateNote(id: string, rawText: string, tags: string[], kind: NoteKind): Promise<NoteRecord>;
+  deleteNote(id: string): Promise<void>;
   listTags(): Promise<Array<{ tag: string; count: number }>>;
   saveSummary(input: {
     provider: string;

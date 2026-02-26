@@ -1,3 +1,8 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import readline from 'node:readline/promises';
 import { buildThemesPrompt } from './llm/prompt.js';
 import { createLlmClient } from './llm/index.js';
 import type { PromptPreset } from './llm/types.js';
@@ -8,6 +13,11 @@ import type { NoteKind, NoteRecord, SummaryRecord, ThemeItem } from './types.js'
 type CliIo = {
   out: (line: string) => void;
   err: (line: string) => void;
+};
+
+type CliDeps = {
+  confirm: (prompt: string) => Promise<boolean>;
+  editTextInEditor: (initialText: string) => Promise<string>;
 };
 
 type OutputMode = { json: boolean; long: boolean };
@@ -23,6 +33,39 @@ type CommonOptions = {
   save: boolean;
   preset?: PromptPreset;
   remaining: string[];
+};
+
+const defaultCliDeps: CliDeps = {
+  async confirm(prompt: string) {
+    if (!process.stdin.isTTY) return false;
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      const answer = (await rl.question(prompt)).trim().toLowerCase();
+      return answer === 'y' || answer === 'yes';
+    } finally {
+      rl.close();
+    }
+  },
+  async editTextInEditor(initialText: string) {
+    const editor = process.env.VISUAL || process.env.EDITOR || 'vi';
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'docwiz-note-edit-'));
+    const tempFile = path.join(tempDir, 'note.md');
+    try {
+      fs.writeFileSync(tempFile, initialText, 'utf8');
+      const quotedPath = `'${tempFile.replace(/'/g, `'\\''`)}'`;
+      const result = spawnSync(`${editor} ${quotedPath}`, { stdio: 'inherit', shell: true });
+      if (result.status !== 0) {
+        throw new Error(result.error?.message || `Editor exited with status ${result.status ?? 'unknown'}`);
+      }
+      return fs.readFileSync(tempFile, 'utf8');
+    } finally {
+      try {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      } catch {
+        // best effort cleanup
+      }
+    }
+  }
 };
 
 function formatNoteLine(note: NoteRecord) {
@@ -216,6 +259,8 @@ function usage() {
     '  note ls [limit] [filters...] [--since Nd] [--kind K] [--long|--json]',
     '  note find <query> [--since Nd] [--kind K] [--long|--json]',
     '  note show <id|prefix> [--json]',
+    '  note edit <id|prefix>',
+    '  note rm <id|prefix> [--yes] [--json]',
     '  note tags [--json]',
     '  note summarize [limit] [filters...] [--since Nd] [--kind K] [--provider P] [--model M] [--preset PRESET] [--prompt TEXT] [--save] [--json]',
     '  note summaries [limit] [--json]',
@@ -228,7 +273,9 @@ function usage() {
     '  note summarize --preset weekly-review --save --json',
     '  note summaries 10',
     '  note themes #infra --provider ollama --save',
-    '  note llm doctor --provider gemini --json'
+    '  note llm doctor --provider gemini --json',
+    '  note rm abc123 --yes',
+    '  note edit abc123'
   ].join('\n');
 }
 
@@ -245,7 +292,12 @@ async function selectNotesForQuery(store: ReturnType<typeof createNoteStore>, op
   return { notes, queryText, limit };
 }
 
-export async function runCli(argv: string[], io: CliIo = { out: console.log, err: console.error }) {
+export async function runCli(
+  argv: string[],
+  io: CliIo = { out: console.log, err: console.error },
+  deps: Partial<CliDeps> = {}
+) {
+  const runtimeDeps: CliDeps = { ...defaultCliDeps, ...deps };
   const [first, ...rest] = argv;
   const store = createNoteStore();
 
@@ -288,6 +340,86 @@ export async function runCli(argv: string[], io: CliIo = { out: console.log, err
     }
     if (parsed.output.json) return io.out(JSON.stringify(result.note, null, 2)), 0;
     io.out(formatNoteDetail(result.note));
+    return 0;
+  }
+
+  if (first === 'edit') {
+    const id = rest[0]?.trim();
+    if (!id) return io.err('Missing note id.'), io.err('Usage: note edit <id|prefix>'), 1;
+    if (rest.length > 1) return io.err('Usage: note edit <id|prefix>'), 1;
+    const result = await store.getById(id);
+    if (result.status === 'not_found') return io.err(`Note not found: ${id}`), 1;
+    if (result.status === 'ambiguous') {
+      io.err(`Ambiguous note id prefix: ${id}`);
+      result.matches.forEach((match) => io.err(`  ${formatNoteLine(match)}`));
+      return 1;
+    }
+
+    let editedText: string;
+    try {
+      editedText = await runtimeDeps.editTextInEditor(result.note.rawText);
+    } catch (error) {
+      io.err(error instanceof Error ? error.message : String(error));
+      return 1;
+    }
+
+    const parsedEdited = parseCaptureInput(editedText);
+    if (!parsedEdited.rawText) {
+      io.err('Edited note is empty; aborting update.');
+      return 1;
+    }
+    if (parsedEdited.rawText === result.note.rawText) {
+      io.out(`No changes for note ${result.note.id}`);
+      return 0;
+    }
+
+    const updated = await store.updateNote(result.note.id, parsedEdited.rawText, parsedEdited.tags, parsedEdited.kind);
+    io.out(`Updated note ${updated.id} [${updated.kind}]${updated.tags.length ? ` ${updated.tags.map((tag) => `#${tag}`).join(' ')}` : ''}`);
+    return 0;
+  }
+
+  if (first === 'rm') {
+    let yes = false;
+    let json = false;
+    const positional: string[] = [];
+    for (const token of rest) {
+      if (token === '--yes' || token === '-y') {
+        yes = true;
+        continue;
+      }
+      if (token === '--json') {
+        json = true;
+        continue;
+      }
+      positional.push(token);
+    }
+    const id = positional[0]?.trim();
+    if (!id || positional.length > 1) return io.err('Usage: note rm <id|prefix> [--yes] [--json]'), 1;
+
+    const result = await store.getById(id);
+    if (result.status === 'not_found') return io.err(`Note not found: ${id}`), 1;
+    if (result.status === 'ambiguous') {
+      io.err(`Ambiguous note id prefix: ${id}`);
+      result.matches.forEach((match) => io.err(`  ${formatNoteLine(match)}`));
+      return 1;
+    }
+
+    if (!yes) {
+      io.out(`Delete note ${result.note.id}?`);
+      io.out(formatNoteLine(result.note));
+      const confirmed = await runtimeDeps.confirm('Type y to confirm: ');
+      if (!confirmed) {
+        io.out(json ? JSON.stringify({ deleted: false, id: result.note.id, reason: 'cancelled' }, null, 2) : 'Delete cancelled.');
+        return 1;
+      }
+    }
+
+    await store.deleteNote(result.note.id);
+    if (json) {
+      io.out(JSON.stringify({ deleted: true, id: result.note.id }, null, 2));
+      return 0;
+    }
+    io.out(`Deleted note ${result.note.id}`);
     return 0;
   }
 

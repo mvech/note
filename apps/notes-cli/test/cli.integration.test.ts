@@ -319,6 +319,105 @@ test('show returns ambiguity error for non-unique prefix', async () => {
   });
 });
 
+test('rm deletes a note with --yes and removes it from listings', async () => {
+  await withTempStore(async () => {
+    const cap = createIo();
+    await runCli(['Cleanup', 'candidate', '#ops', '#reminder'], cap.io);
+    const id = /Saved note ([^\s]+)/.exec(cap.out[0] ?? '')?.[1];
+    assert.ok(id);
+
+    const rmIo = createIo();
+    const rmCode = await runCli(['rm', id!, '--yes', '--json'], rmIo.io);
+    assert.equal(rmCode, 0);
+    const rmParsed = JSON.parse(rmIo.out.join('\n')) as { deleted: boolean; id: string };
+    assert.equal(rmParsed.deleted, true);
+    assert.equal(rmParsed.id, id);
+
+    const lsIo = createIo();
+    const lsCode = await runCli(['ls', '--json'], lsIo.io);
+    assert.equal(lsCode, 0);
+    const notes = JSON.parse(lsIo.out.join('\n')) as Array<{ id: string }>;
+    assert.equal(notes.length, 0);
+  });
+});
+
+test('rm asks for confirmation and can cancel deletion', async () => {
+  await withTempStore(async () => {
+    const cap = createIo();
+    await runCli(['Do', 'not', 'delete', 'me', '#ops'], cap.io);
+    const id = /Saved note ([^\s]+)/.exec(cap.out[0] ?? '')?.[1];
+    assert.ok(id);
+
+    const io = createIo();
+    const code = await runCli(['rm', id!], io.io, {
+      confirm: async () => false
+    });
+    assert.equal(code, 1);
+    assert.match(io.out.join('\n'), /Delete cancelled/);
+
+    const showIo = createIo();
+    const showCode = await runCli(['show', id!], showIo.io);
+    assert.equal(showCode, 0);
+  });
+});
+
+test('edit updates raw text, tags, kind and updatedAt', async () => {
+  await withTempStore(async () => {
+    const cap = createIo();
+    await runCli(['Initial', 'note', '#ops'], cap.io);
+    const id = /Saved note ([^\s]+)/.exec(cap.out[0] ?? '')?.[1];
+    assert.ok(id);
+
+    const beforeShow = createIo();
+    await runCli(['show', id!, '--json'], beforeShow.io);
+    const before = JSON.parse(beforeShow.out.join('\n')) as { updatedAt: string; kind: string; tags: string[] };
+
+    const editIo = createIo();
+    const editCode = await runCli(['edit', id!], editIo.io, {
+      editTextInEditor: async () => 'Updated content for follow-up #infra #reminder'
+    });
+    assert.equal(editCode, 0);
+    assert.match(editIo.out.join('\n'), /Updated note .* \[reminder\]/);
+
+    const afterShow = createIo();
+    const afterCode = await runCli(['show', id!, '--json'], afterShow.io);
+    assert.equal(afterCode, 0);
+    const after = JSON.parse(afterShow.out.join('\n')) as {
+      rawText: string;
+      tags: string[];
+      kind: string;
+      updatedAt: string;
+    };
+    assert.equal(after.rawText, 'Updated content for follow-up #infra #reminder');
+    assert.deepEqual(after.tags, ['infra', 'reminder']);
+    assert.equal(after.kind, 'reminder');
+    assert.notEqual(after.updatedAt, before.updatedAt);
+  });
+});
+
+test('edit rejects empty content and no-op edits', async () => {
+  await withTempStore(async () => {
+    const cap = createIo();
+    await runCli(['Keep', 'same', '#ops'], cap.io);
+    const id = /Saved note ([^\s]+)/.exec(cap.out[0] ?? '')?.[1];
+    assert.ok(id);
+
+    const noOpIo = createIo();
+    const noOpCode = await runCli(['edit', id!], noOpIo.io, {
+      editTextInEditor: async (text) => text
+    });
+    assert.equal(noOpCode, 0);
+    assert.match(noOpIo.out.join('\n'), /No changes/);
+
+    const emptyIo = createIo();
+    const emptyCode = await runCli(['edit', id!], emptyIo.io, {
+      editTextInEditor: async () => '   \n   '
+    });
+    assert.equal(emptyCode, 1);
+    assert.match(emptyIo.err.join('\n'), /empty/);
+  });
+});
+
 test('bin wrapper can execute help via tsx without build', async () => {
   const testDir = path.dirname(fileURLToPath(import.meta.url));
   const binPath = path.resolve(testDir, '../bin/note.mjs');

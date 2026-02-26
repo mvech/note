@@ -79,6 +79,8 @@ note ls 10 #infra --since 7d
 note ls --kind reminder --long
 note find aws #infra --json
 note show <id-or-prefix>
+note edit <id-or-prefix>
+note rm <id-or-prefix> --yes
 note tags
 ```
 
@@ -110,6 +112,8 @@ note summaries [limit] [--json]
 note summary <id|prefix> [--json]
 note themes [limit] [filters...] [--since Nd] [--kind K] [--provider P] [--model M] [--prompt TEXT] [--save] [--json]
 note llm doctor [--provider P] [--model M] [--json]
+note edit <id|prefix>
+note rm <id|prefix> [--yes] [--json]
 ```
 
 Examples:
@@ -127,6 +131,10 @@ note themes '#infra' --provider gemini --save --json
 
 # Check provider connectivity/config
 note llm doctor --provider gemini --json
+
+# Housekeeping
+note edit <note-id>
+note rm <note-id> --yes
 ```
 
 ## Environment Configuration
