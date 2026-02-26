@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import type {
-  GetByIdResult,
   GetItemByIdResult,
   GetSummaryByIdResult,
   ItemKind,
@@ -21,27 +20,6 @@ function nowIso() {
 
 function makeId() {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-function filterByQueryTextAndTags(notes: NoteRecord[], query: string) {
-  const normalized = query.trim().toLowerCase();
-  if (!normalized) {
-    return [];
-  }
-
-  const tagFilters = Array.from(normalized.matchAll(/#([a-zA-Z0-9_-]+)/g)).map((match) => match[1]);
-  const textQuery = normalized.replace(/#([a-zA-Z0-9_-]+)/g, '').trim();
-
-  return notes.filter((note) => {
-    const matchesTags = tagFilters.every((tag) => note.tags.includes(tag));
-    if (!matchesTags) {
-      return false;
-    }
-    if (!textQuery) {
-      return true;
-    }
-    return note.rawText.toLowerCase().includes(textQuery);
-  });
 }
 
 function splitQueryToTextAndTags(query: string) {
@@ -90,17 +68,6 @@ function parseTagsCsv(csv: string | null | undefined): string[] {
     return [];
   }
   return csv.split(',').map((tag) => tag.trim()).filter(Boolean);
-}
-
-function mapNoteRow(row: Record<string, unknown>): NoteRecord {
-  return {
-    id: String(row.id),
-    rawText: String(row.raw_text),
-    tags: parseTagsCsv((row.tags_csv as string | null | undefined) ?? ''),
-    kind: (String(row.kind) as NoteKind) || 'note',
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at)
-  };
 }
 
 function mapSummaryRow(row: Record<string, unknown>): SummaryRecord {
@@ -179,20 +146,6 @@ export class SqliteNoteStore implements NoteStore {
       this.dbPath,
       [
         'PRAGMA journal_mode=WAL;',
-        'CREATE TABLE IF NOT EXISTS notes (',
-        '  id TEXT PRIMARY KEY,',
-        '  raw_text TEXT NOT NULL,',
-        '  kind TEXT NOT NULL,',
-        '  created_at TEXT NOT NULL,',
-        '  updated_at TEXT NOT NULL',
-        ');',
-        'CREATE TABLE IF NOT EXISTS note_tags (',
-        '  note_id TEXT NOT NULL,',
-        '  tag TEXT NOT NULL,',
-        '  PRIMARY KEY (note_id, tag)',
-        ');',
-        'CREATE INDEX IF NOT EXISTS idx_note_tags_tag ON note_tags(tag);',
-        'CREATE INDEX IF NOT EXISTS idx_notes_created_at ON notes(created_at DESC);',
         'CREATE TABLE IF NOT EXISTS items (',
         '  id TEXT PRIMARY KEY,',
         '  kind TEXT NOT NULL,',
@@ -251,89 +204,6 @@ export class SqliteNoteStore implements NoteStore {
     );
 
     this.initialized = true;
-  }
-
-  async add(rawText: string, tags: string[], kind: NoteKind): Promise<NoteRecord> {
-    this.init();
-    const id = makeId();
-    const timestamp = nowIso();
-    const statements = [
-      'BEGIN;',
-      `INSERT INTO notes (id, raw_text, kind, created_at, updated_at) VALUES (${sqlString(id)}, ${sqlString(rawText)}, ${sqlString(
-        kind
-      )}, ${sqlString(timestamp)}, ${sqlString(timestamp)});`,
-      ...tags.map((tag) => `INSERT INTO note_tags (note_id, tag) VALUES (${sqlString(id)}, ${sqlString(tag)});`),
-      'COMMIT;'
-    ];
-    runSqlite(this.dbPath, statements.join('\n'));
-    return { id, rawText, tags, kind, createdAt: timestamp, updatedAt: timestamp };
-  }
-
-  async listAll(): Promise<NoteRecord[]> {
-    this.init();
-    const sql = `
-      SELECT
-        n.id,
-        n.raw_text,
-        n.kind,
-        n.created_at,
-        n.updated_at,
-        COALESCE((SELECT group_concat(tag, ',') FROM note_tags nt WHERE nt.note_id = n.id ORDER BY tag), '') AS tags_csv
-      FROM notes n
-      ORDER BY n.created_at DESC;
-    `;
-    return readJsonRows(runSqlite(this.dbPath, sql, true), mapNoteRow);
-  }
-
-  async find(query: string): Promise<NoteRecord[]> {
-    return filterByQueryTextAndTags(await this.listAll(), query);
-  }
-
-  async getById(idOrPrefix: string): Promise<GetByIdResult> {
-    const notes = await this.listAll();
-    const exact = notes.find((note) => note.id === idOrPrefix);
-    if (exact) return { status: 'found', note: exact };
-    const prefixMatches = notes.filter((note) => note.id.startsWith(idOrPrefix));
-    if (prefixMatches.length === 0) return { status: 'not_found' };
-    if (prefixMatches.length === 1) return { status: 'found', note: prefixMatches[0] };
-    return { status: 'ambiguous', matches: prefixMatches.slice(0, 10) };
-  }
-
-  async updateNote(id: string, rawText: string, tags: string[], kind: NoteKind): Promise<NoteRecord> {
-    this.init();
-    const existing = await this.getById(id);
-    if (existing.status !== 'found') {
-      throw new Error(`Note not found: ${id}`);
-    }
-    const updatedAt = nowIso();
-    const statements = [
-      'BEGIN;',
-      `UPDATE notes SET raw_text = ${sqlString(rawText)}, kind = ${sqlString(kind)}, updated_at = ${sqlString(updatedAt)} WHERE id = ${sqlString(id)};`,
-      `DELETE FROM note_tags WHERE note_id = ${sqlString(id)};`,
-      ...tags.map((tag) => `INSERT INTO note_tags (note_id, tag) VALUES (${sqlString(id)}, ${sqlString(tag)});`),
-      'COMMIT;'
-    ];
-    runSqlite(this.dbPath, statements.join('\n'));
-    return {
-      ...existing.note,
-      rawText,
-      tags,
-      kind,
-      updatedAt
-    };
-  }
-
-  async deleteNote(id: string): Promise<void> {
-    this.init();
-    const statements = [
-      'BEGIN;',
-      `DELETE FROM note_tags WHERE note_id = ${sqlString(id)};`,
-      `DELETE FROM summary_notes WHERE note_id = ${sqlString(id)};`,
-      `DELETE FROM theme_run_notes WHERE note_id = ${sqlString(id)};`,
-      `DELETE FROM notes WHERE id = ${sqlString(id)};`,
-      'COMMIT;'
-    ];
-    runSqlite(this.dbPath, statements.join('\n'));
   }
 
   async addItem(input: {
@@ -532,7 +402,6 @@ export class SqliteNoteStore implements NoteStore {
     const linked = readJsonRows(runSqlite(this.dbPath, linkSql, true), (row: { note_id: string }) => row.note_id);
     if (linked.length === 0) return [];
 
-    const legacyNotes = await this.listAll();
     const itemNotes = (await this.listItems())
       .filter((item) => item.kind === 'note')
       .map<NoteRecord>((item) => ({
@@ -545,7 +414,7 @@ export class SqliteNoteStore implements NoteStore {
       }));
 
     const byId = new Map<string, NoteRecord>();
-    for (const note of [...legacyNotes, ...itemNotes]) {
+    for (const note of itemNotes) {
       byId.set(note.id, note);
     }
 

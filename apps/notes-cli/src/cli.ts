@@ -9,7 +9,7 @@ import { createLlmClient } from './llm/index.js';
 import type { PromptPreset } from './llm/types.js';
 import { extractTags, inferKindFromTags, parseCaptureInput } from './parser.js';
 import { createNoteStore } from './store.js';
-import type { GetItemByIdResult, ItemKind, ItemRecord, NoteKind, NoteRecord, SummaryRecord, ThemeItem } from './types.js';
+import type { ItemKind, ItemRecord, NoteKind, NoteRecord, SummaryRecord, ThemeItem } from './types.js';
 
 type CliIo = {
   out: (line: string) => void;
@@ -39,7 +39,7 @@ type CommonOptions = {
 type ItemListOptions = {
   sinceMs: number | null;
   sinceRaw: string | null;
-  kind: ItemKind | null;
+  kind: ItemKind | NoteKind | null;
   output: OutputMode;
   remaining: string[];
 };
@@ -109,16 +109,20 @@ function formatItemLine(item: ItemRecord) {
   const tags = item.tags.length ? ` ${item.tags.map((tag) => `#${tag}`).join(' ')}` : '';
   const titlePrefix = item.title ? `${item.title} | ` : '';
   const preview = summarizeTextPreview(item.content);
+  const displayKind = item.kind === 'note' ? inferKindFromTags(item.tags) : item.kind;
   const source = item.sourceType + (item.sourceUri ? `:${item.sourceUri}` : '');
-  return `${item.id} | ${item.createdAt} | [${item.kind}] ${titlePrefix}${preview}${tags} | ${source}`;
+  const sourceSuffix = item.kind === 'note' ? '' : ` | ${source}`;
+  return `${item.id} | ${item.createdAt} | [${displayKind}] ${titlePrefix}${preview}${tags}${sourceSuffix}`;
 }
 
 function formatItemDetail(item: ItemRecord) {
+  const displayKind = item.kind === 'note' ? inferKindFromTags(item.tags) : item.kind;
   return [
     `id: ${item.id}`,
     `created: ${item.createdAt}`,
     `updated: ${item.updatedAt}`,
-    `kind: ${item.kind}`,
+    `kind: ${displayKind}`,
+    `itemKind: ${item.kind}`,
     `title: ${item.title ?? '(none)'}`,
     `sourceType: ${item.sourceType}`,
     `sourceUri: ${item.sourceUri ?? '(none)'}`,
@@ -154,18 +158,6 @@ function formatSummaryDetail(summary: SummaryRecord, notes: NoteRecord[]) {
     'Notes:',
     ...notes.map((n) => `- ${formatNoteLine(n)}`)
   ].join('\n');
-}
-
-function emitNotes(io: CliIo, notes: NoteRecord[], output: OutputMode) {
-  if (output.json) return void io.out(JSON.stringify(notes, null, 2));
-  if (output.long) {
-    notes.forEach((note, index) => {
-      if (index > 0) io.out('---');
-      io.out(formatNoteDetail(note));
-    });
-    return;
-  }
-  notes.forEach((note) => io.out(formatNoteLine(note)));
 }
 
 function emitItems(io: CliIo, items: ItemRecord[], output: OutputMode) {
@@ -288,7 +280,7 @@ function parseCommonOptions(args: string[]) {
 function parseItemListOptions(args: string[]) {
   let sinceMs: number | null = null;
   let sinceRaw: string | null = null;
-  let kind: ItemKind | null = null;
+  let kind: ItemKind | NoteKind | null = null;
   let json = false;
   let long = false;
   const remaining: string[] = [];
@@ -314,9 +306,9 @@ function parseItemListOptions(args: string[]) {
       continue;
     }
     if (token === '--kind') {
-      const value = args[index + 1] as ItemKind | undefined;
+      const value = args[index + 1] as (ItemKind | NoteKind) | undefined;
       if (!value) return { error: 'Missing value for --kind' } as const;
-      if (!['note', 'web_clip', 'email', 'llm_output', 'document', 'decision'].includes(value)) {
+      if (!['note', 'web_clip', 'email', 'llm_output', 'document', 'decision', 'task', 'reminder', 'question'].includes(value)) {
         return { error: `Invalid --kind value: ${value}` } as const;
       }
       kind = value;
@@ -340,13 +332,19 @@ function applyFilters(notes: NoteRecord[], options: { sinceMs: number | null; ki
   return filtered;
 }
 
-function applyItemFilters(items: ItemRecord[], options: { sinceMs: number | null; kind: ItemKind | null }) {
+function applyItemFilters(items: ItemRecord[], options: { sinceMs: number | null; kind: ItemKind | NoteKind | null }) {
   let filtered = items;
   if (options.sinceMs !== null) {
     const threshold = Date.now() - options.sinceMs;
     filtered = filtered.filter((item) => new Date(item.createdAt).getTime() >= threshold);
   }
-  if (options.kind) filtered = filtered.filter((item) => item.kind === options.kind);
+  if (options.kind) {
+    if (options.kind === 'task' || options.kind === 'reminder' || options.kind === 'question') {
+      filtered = filtered.filter((item) => item.kind === 'note' && inferKindFromTags(item.tags) === options.kind);
+    } else {
+      filtered = filtered.filter((item) => item.kind === options.kind);
+    }
+  }
   return filtered;
 }
 
@@ -429,10 +427,7 @@ function usage() {
     '  note ls [limit] [filters...] [--since Nd] [--kind K] [--long|--json]',
     '  note find <query> [--since Nd] [--kind K] [--long|--json]',
     '  note show <id|prefix> [--json]',
-    '  note items ls [limit] [filters...] [--since Nd] [--kind K] [--long|--json]',
-    '  note items show <id|prefix> [--json]',
     '  note import md <file|dir> [--json]',
-    '  note migrate notes-to-items [--json]',
     '  note edit <id|prefix>',
     '  note rm <id|prefix> [--yes] [--json]',
     '  note tags [--json]',
@@ -449,8 +444,7 @@ function usage() {
     '  note themes #infra --provider ollama --save',
     '  note llm doctor --provider gemini --json',
     '  note import md ./docs',
-    '  note items ls --kind document --json',
-    '  note migrate notes-to-items --json',
+    '  note ls --kind document --json',
     '  note rm abc123 --yes',
     '  note edit abc123'
   ].join('\n');
@@ -470,16 +464,6 @@ async function selectNotesForQuery(store: ReturnType<typeof createNoteStore>, op
   return { notes, queryText, limit };
 }
 
-async function getNoteItemById(store: ReturnType<typeof createNoteStore>, idOrPrefix: string): Promise<GetItemByIdResult> {
-  const items = (await store.listItems()).filter(isNoteItem);
-  const exact = items.find((item) => item.id === idOrPrefix);
-  if (exact) return { status: 'found', item: exact };
-  const prefixMatches = items.filter((item) => item.id.startsWith(idOrPrefix));
-  if (prefixMatches.length === 0) return { status: 'not_found' };
-  if (prefixMatches.length === 1) return { status: 'found', item: prefixMatches[0] };
-  return { status: 'ambiguous', matches: prefixMatches.slice(0, 10) };
-}
-
 export async function runCli(
   argv: string[],
   io: CliIo = { out: console.log, err: console.error },
@@ -495,84 +479,54 @@ export async function runCli(
   }
 
   if (first === 'ls') {
-    const parsed = parseCommonOptions(rest);
+    const parsed = parseItemListOptions(rest);
     if ('error' in parsed) return io.err(parsed.error ?? 'Invalid options'), 1;
-    const { notes, queryText } = await selectNotesForQuery(store, parsed);
-    if (notes.length === 0) return io.out(parsed.output.json ? '[]' : queryText || parsed.sinceMs !== null || parsed.kind ? 'No matching notes.' : 'No notes yet.'), 0;
-    emitNotes(io, notes, parsed.output);
+    const hasLeadingLimit = parsed.remaining[0] && /^\d+$/.test(parsed.remaining[0]);
+    const limit = hasLeadingLimit ? Number.parseInt(parsed.remaining[0]!, 10) : 20;
+    const queryText = (hasLeadingLimit ? parsed.remaining.slice(1) : parsed.remaining).join(' ').trim();
+    const sourceItems = queryText ? await store.findItems(queryText) : await store.listItems();
+    const items = applyItemFilters(sourceItems, { sinceMs: parsed.sinceMs, kind: parsed.kind }).slice(
+      0,
+      Number.isFinite(limit) && limit > 0 ? limit : 20
+    );
+    if (items.length === 0) return io.out(parsed.output.json ? '[]' : queryText || parsed.sinceMs !== null || parsed.kind ? 'No matching items.' : 'No items yet.'), 0;
+    emitItems(io, items, parsed.output);
     return 0;
   }
 
   if (first === 'find') {
-    const parsed = parseCommonOptions(rest);
+    const parsed = parseItemListOptions(rest);
     if ('error' in parsed) return io.err(parsed.error ?? 'Invalid options'), 1;
     const query = parsed.remaining.join(' ').trim();
     if (!query) return io.err('Missing query.'), io.err('Usage: note find <query>'), 1;
-    const notes = applyFilters((await store.findItems(query)).filter(isNoteItem).map(itemToNoteRecord), {
-      sinceMs: parsed.sinceMs,
-      kind: parsed.kind
-    });
-    if (notes.length === 0) return io.out(parsed.output.json ? '[]' : 'No matching notes.'), 0;
-    emitNotes(io, notes, parsed.output);
+    const items = applyItemFilters(await store.findItems(query), { sinceMs: parsed.sinceMs, kind: parsed.kind });
+    if (items.length === 0) return io.out(parsed.output.json ? '[]' : 'No matching items.'), 0;
+    emitItems(io, items, parsed.output);
     return 0;
   }
 
   if (first === 'show') {
-    const parsed = parseCommonOptions(rest);
+    const parsed = parseItemListOptions(rest);
     if ('error' in parsed) return io.err(parsed.error ?? 'Invalid options'), 1;
     const id = parsed.remaining[0]?.trim();
-    if (!id) return io.err('Missing note id.'), io.err('Usage: note show <id|prefix>'), 1;
-    const result = await getNoteItemById(store, id);
-    if (result.status === 'not_found') return io.err(`Note not found: ${id}`), 1;
+    if (!id) return io.err('Missing item id.'), io.err('Usage: note show <id|prefix>'), 1;
+    const result = await store.getItemById(id);
+    if (result.status === 'not_found') return io.err(`Item not found: ${id}`), 1;
     if (result.status === 'ambiguous') {
-      io.err(`Ambiguous note id prefix: ${id}`);
-      result.matches.forEach((match) => io.err(`  ${formatNoteLine(itemToNoteRecord(match))}`));
+      io.err(`Ambiguous item id prefix: ${id}`);
+      result.matches.forEach((match) => io.err(`  ${formatItemLine(match)}`));
       return 1;
     }
-    if (parsed.output.json) return io.out(JSON.stringify(itemToNoteRecord(result.item), null, 2)), 0;
-    io.out(formatNoteDetail(itemToNoteRecord(result.item)));
+    if (parsed.output.json) {
+      if (result.item.kind === 'note') return io.out(JSON.stringify(itemToNoteRecord(result.item), null, 2)), 0;
+      return io.out(JSON.stringify(result.item, null, 2)), 0;
+    }
+    if (result.item.kind === 'note') {
+      io.out(formatNoteDetail(itemToNoteRecord(result.item)));
+      return 0;
+    }
+    io.out(formatItemDetail(result.item));
     return 0;
-  }
-
-  if (first === 'items') {
-    const sub = rest[0];
-    if (sub === 'ls') {
-      const parsed = parseItemListOptions(rest.slice(1));
-      if ('error' in parsed) return io.err(parsed.error ?? 'Invalid options'), 1;
-      const hasLeadingLimit = parsed.remaining[0] && /^\d+$/.test(parsed.remaining[0]);
-      const limit = hasLeadingLimit ? Number.parseInt(parsed.remaining[0]!, 10) : 20;
-      const query = (hasLeadingLimit ? parsed.remaining.slice(1) : parsed.remaining).join(' ').trim();
-      const sourceItems = query ? await store.findItems(query) : await store.listItems();
-      const items = applyItemFilters(sourceItems, { sinceMs: parsed.sinceMs, kind: parsed.kind }).slice(
-        0,
-        Number.isFinite(limit) && limit > 0 ? limit : 20
-      );
-      if (items.length === 0) {
-        return io.out(parsed.output.json ? '[]' : query || parsed.sinceMs !== null || parsed.kind ? 'No matching items.' : 'No items yet.'), 0;
-      }
-      emitItems(io, items, parsed.output);
-      return 0;
-    }
-
-    if (sub === 'show') {
-      const parsed = parseItemListOptions(rest.slice(1));
-      if ('error' in parsed) return io.err(parsed.error ?? 'Invalid options'), 1;
-      const id = parsed.remaining[0]?.trim();
-      if (!id) return io.err('Missing item id.'), io.err('Usage: note items show <id|prefix> [--json]'), 1;
-      const result = await store.getItemById(id);
-      if (result.status === 'not_found') return io.err(`Item not found: ${id}`), 1;
-      if (result.status === 'ambiguous') {
-        io.err(`Ambiguous item id prefix: ${id}`);
-        result.matches.forEach((item) => io.err(`  ${formatItemLine(item)}`));
-        return 1;
-      }
-      if (parsed.output.json) return io.out(JSON.stringify(result.item, null, 2)), 0;
-      io.out(formatItemDetail(result.item));
-      return 0;
-    }
-
-    io.err('Usage: note items <ls|show> ...');
-    return 1;
   }
 
   if (first === 'import') {
@@ -654,78 +608,19 @@ export async function runCli(
   }
 
   if (first === 'migrate') {
-    const sub = rest[0];
-    if (sub !== 'notes-to-items') {
-      io.err('Usage: note migrate notes-to-items [--json]');
-      return 1;
-    }
-    const json = rest.slice(1).includes('--json');
-    const legacyNotes = await store.listAll();
-    const existingItems = await store.listItems();
-    const migrated: Array<{ legacyNoteId: string; itemId: string }> = [];
-    const skipped: Array<{ legacyNoteId: string; reason: string; itemId: string | null }> = [];
-
-    for (const legacyNote of legacyNotes) {
-      const duplicate = existingItems.find((item) => {
-        if (item.kind !== 'note' || !item.metadataJson) return false;
-        try {
-          const meta = JSON.parse(item.metadataJson) as { migratedFromLegacyNoteId?: unknown };
-          return meta.migratedFromLegacyNoteId === legacyNote.id;
-        } catch {
-          return false;
-        }
-      });
-      if (duplicate) {
-        skipped.push({ legacyNoteId: legacyNote.id, reason: 'already_migrated', itemId: duplicate.id });
-        continue;
-      }
-
-      const item = await store.addItem({
-        kind: 'note',
-        title: firstMarkdownHeadingTitle(legacyNote.rawText),
-        content: legacyNote.rawText,
-        sourceType: 'legacy_notes_migration',
-        sourceUri: null,
-        metadataJson: JSON.stringify({ migratedFromLegacyNoteId: legacyNote.id }),
-        tags: legacyNote.tags
-      });
-      existingItems.unshift(item);
-      migrated.push({ legacyNoteId: legacyNote.id, itemId: item.id });
-    }
-
-    if (json) {
-      io.out(
-        JSON.stringify(
-          {
-            migratedCount: migrated.length,
-            skippedCount: skipped.length,
-            migrated,
-            skipped
-          },
-          null,
-          2
-        )
-      );
-      return 0;
-    }
-
-    io.out(
-      `Migrated ${migrated.length} legacy note${migrated.length === 1 ? '' : 's'} to items${
-        skipped.length ? ` (${skipped.length} already migrated)` : ''
-      }.`
-    );
-    return 0;
+    io.err('`note migrate` has been removed (legacy notes compatibility was dropped).');
+    return 1;
   }
 
   if (first === 'edit') {
     const id = rest[0]?.trim();
-    if (!id) return io.err('Missing note id.'), io.err('Usage: note edit <id|prefix>'), 1;
+    if (!id) return io.err('Missing item id.'), io.err('Usage: note edit <id|prefix>'), 1;
     if (rest.length > 1) return io.err('Usage: note edit <id|prefix>'), 1;
-    const result = await getNoteItemById(store, id);
-    if (result.status === 'not_found') return io.err(`Note not found: ${id}`), 1;
+    const result = await store.getItemById(id);
+    if (result.status === 'not_found') return io.err(`Item not found: ${id}`), 1;
     if (result.status === 'ambiguous') {
-      io.err(`Ambiguous note id prefix: ${id}`);
-      result.matches.forEach((match) => io.err(`  ${formatNoteLine(itemToNoteRecord(match))}`));
+      io.err(`Ambiguous item id prefix: ${id}`);
+      result.matches.forEach((match) => io.err(`  ${formatItemLine(match)}`));
       return 1;
     }
 
@@ -743,7 +638,7 @@ export async function runCli(
       return 1;
     }
     if (parsedEdited.rawText === result.item.content) {
-      io.out(`No changes for note ${result.item.id}`);
+      io.out(`No changes for item ${result.item.id}`);
       return 0;
     }
 
@@ -753,8 +648,12 @@ export async function runCli(
       metadataJson: result.item.metadataJson,
       tags: parsedEdited.tags
     });
-    const updatedNote = itemToNoteRecord(updated);
-    io.out(`Updated note ${updatedNote.id} [${updatedNote.kind}]${updatedNote.tags.length ? ` ${updatedNote.tags.map((tag) => `#${tag}`).join(' ')}` : ''}`);
+    if (updated.kind === 'note') {
+      const updatedNote = itemToNoteRecord(updated);
+      io.out(`Updated note ${updatedNote.id} [${updatedNote.kind}]${updatedNote.tags.length ? ` ${updatedNote.tags.map((tag) => `#${tag}`).join(' ')}` : ''}`);
+      return 0;
+    }
+    io.out(`Updated item ${updated.id} [${updated.kind}]${updated.tags.length ? ` ${updated.tags.map((tag) => `#${tag}`).join(' ')}` : ''}`);
     return 0;
   }
 
@@ -776,18 +675,17 @@ export async function runCli(
     const id = positional[0]?.trim();
     if (!id || positional.length > 1) return io.err('Usage: note rm <id|prefix> [--yes] [--json]'), 1;
 
-    const result = await getNoteItemById(store, id);
-    if (result.status === 'not_found') return io.err(`Note not found: ${id}`), 1;
+    const result = await store.getItemById(id);
+    if (result.status === 'not_found') return io.err(`Item not found: ${id}`), 1;
     if (result.status === 'ambiguous') {
-      io.err(`Ambiguous note id prefix: ${id}`);
-      result.matches.forEach((match) => io.err(`  ${formatNoteLine(itemToNoteRecord(match))}`));
+      io.err(`Ambiguous item id prefix: ${id}`);
+      result.matches.forEach((match) => io.err(`  ${formatItemLine(match)}`));
       return 1;
     }
 
     if (!yes) {
-      const note = itemToNoteRecord(result.item);
-      io.out(`Delete note ${note.id}?`);
-      io.out(formatNoteLine(note));
+      io.out(`Delete item ${result.item.id}?`);
+      io.out(formatItemLine(result.item));
       const confirmed = await runtimeDeps.confirm('Type y to confirm: ');
       if (!confirmed) {
         io.out(json ? JSON.stringify({ deleted: false, id: result.item.id, reason: 'cancelled' }, null, 2) : 'Delete cancelled.');
@@ -800,7 +698,7 @@ export async function runCli(
       io.out(JSON.stringify({ deleted: true, id: result.item.id }, null, 2));
       return 0;
     }
-    io.out(`Deleted note ${result.item.id}`);
+    io.out(`Deleted item ${result.item.id}`);
     return 0;
   }
 
