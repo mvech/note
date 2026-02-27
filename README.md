@@ -52,7 +52,7 @@ note ls
 
 Default store path:
 
-- `workspace/notes/notes.sqlite`
+- `workspace/notes/notes.sqlite` (relative to the current working directory)
 
 Override with:
 
@@ -80,7 +80,7 @@ note ws ls
 note ws create Team Architecture
 note ws use team-architecture
 
-# Interactive switcher
+# Interactive switcher (arrow keys + enter)
 note ws use
 note ws current
 ```
@@ -105,11 +105,18 @@ note ls 10 #infra --since 7d
 note ls --kind reminder --long
 note find aws #infra --json
 note show <id-or-prefix>
+note show                      # interactive picker
 note archive <id-or-prefix>
+note archive                   # interactive picker
 note unarchive <id-or-prefix>
+note unarchive                 # interactive picker
 note mv <id-or-prefix> --to <workspace-slug>
+note mv --to <workspace-slug>  # interactive item picker
+note mv                        # interactive item + workspace picker
 note edit <id-or-prefix>
+note edit                      # interactive picker
 note rm <id-or-prefix> --yes
+note rm --yes                  # interactive picker
 note tags
 ```
 

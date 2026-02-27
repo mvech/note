@@ -35,3 +35,5 @@ This changelog is for human-readable summaries of changes landed on `develop`.
   - `note ls/find --archived` and `--all` visibility controls
 - Expanded README with a concise `jq` basics cheat sheet and a note-specific pipeline example for JSON workflows.
 - Added interactive workspace selection for `note ws use` when no slug is provided.
+- Expanded interactive CLI pickers to arrow-key selection for `note show/edit/rm/mv/archive/unarchive` when id/target args are omitted.
+- Updated `note mv --to <workspace>` to fail fast when the provided workspace slug is invalid (no interactive fallback when `--to` is explicit).
