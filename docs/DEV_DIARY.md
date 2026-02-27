@@ -503,3 +503,46 @@ Agent-facing log of work performed, decisions made, and rationale.
 ### Test Results
 
 - `npm run check` passed (`dev-check passed`)
+
+## 2026-02-26 - Workspace Foundation (Top-Level Hierarchy)
+
+### Tasks
+
+- Added workspace model and commands:
+  - `note ws ls`
+  - `note ws create <name>`
+  - `note ws use <slug>`
+  - `note ws current`
+- Added active workspace config management (local file):
+  - reads/writes `~/.config/docwiz/config.json`
+  - env override for tests via `DOCWIZ_NOTE_CONFIG_PATH`
+- Added SQLite workspace schema:
+  - new `workspaces` table
+  - `workspace_id` on `items`, `summaries`, and `theme_runs`
+- Added startup migration for existing databases:
+  - adds missing `workspace_id` columns (default `default`)
+  - ensures default workspace row exists
+  - backfills empty/null workspace ids
+- Scoped all item/summarization/theme operations to the active workspace.
+- Added integration coverage for workspace create/use/current and listing isolation.
+
+### Decisions
+
+- Keep workspace selection explicit via `note ws use ...`; no per-command `--ws` override in this first slice.
+- Scope read/update/delete by workspace id to avoid cross-workspace collisions on id prefixes.
+- Keep existing LLM command UX unchanged while applying active-workspace scoping behind the scenes.
+
+### Test Results
+
+- `npm run typecheck --workspace @docwiz/notes-cli` passed
+- `npm run lint --workspace @docwiz/notes-cli` passed
+- `npm run test --workspace @docwiz/notes-cli` passed (30 tests)
+- `npm run check` passed (`dev-check passed`)
+
+### Smoke Validation
+
+- Real CLI workspace flow validated with temp DB/config:
+  - `note ws current --json` -> `default`
+  - `note ws create "Team Ops"` -> `team-ops`
+  - `note ws use team-ops`
+  - `note "hello team #ops"` and `note ls --json` scoped correctly in active workspace

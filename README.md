@@ -70,6 +70,24 @@ Question about deploy latency spike #infra #question
 EOF
 ```
 
+Workspaces:
+
+```bash
+# List workspaces (active marked with *)
+note ws ls
+
+# Create and switch
+note ws create Team Architecture
+note ws use team-architecture
+note ws current
+```
+
+Workspace behavior:
+
+- all item commands operate in the active workspace
+- default workspace is `default`
+- active workspace is stored in local config (`~/.config/docwiz/config.json`)
+
 Recall:
 
 ```bash

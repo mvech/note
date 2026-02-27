@@ -2,6 +2,14 @@ export type NoteKind = 'note' | 'task' | 'reminder' | 'question';
 export type ItemKind = 'note' | 'web_clip' | 'email' | 'llm_output' | 'document' | 'decision';
 export type QueryKind = NoteKind | ItemKind;
 
+export type WorkspaceRecord = {
+  id: string;
+  slug: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type NoteRecord = {
   id: string;
   rawText: string;
@@ -67,7 +75,11 @@ export type ThemeRunRecord = {
 };
 
 export interface NoteStore {
+  listWorkspaces(): Promise<WorkspaceRecord[]>;
+  createWorkspace(name: string): Promise<WorkspaceRecord>;
+  getWorkspaceBySlug(slug: string): Promise<WorkspaceRecord | null>;
   addItem(input: {
+    workspaceId: string;
     kind: ItemKind;
     title: string | null;
     content: string;
@@ -76,13 +88,18 @@ export interface NoteStore {
     metadataJson: string | null;
     tags: string[];
   }): Promise<ItemRecord>;
-  listItems(): Promise<ItemRecord[]>;
-  findItems(query: string): Promise<ItemRecord[]>;
-  getItemById(idOrPrefix: string): Promise<GetItemByIdResult>;
-  updateItem(id: string, input: { title: string | null; content: string; metadataJson: string | null; tags: string[] }): Promise<ItemRecord>;
-  deleteItem(id: string): Promise<void>;
-  listTags(): Promise<Array<{ tag: string; count: number }>>;
+  listItems(workspaceId: string): Promise<ItemRecord[]>;
+  findItems(workspaceId: string, query: string): Promise<ItemRecord[]>;
+  getItemById(workspaceId: string, idOrPrefix: string): Promise<GetItemByIdResult>;
+  updateItem(
+    workspaceId: string,
+    id: string,
+    input: { title: string | null; content: string; metadataJson: string | null; tags: string[] }
+  ): Promise<ItemRecord>;
+  deleteItem(workspaceId: string, id: string): Promise<void>;
+  listTags(workspaceId: string): Promise<Array<{ tag: string; count: number }>>;
   saveSummary(input: {
+    workspaceId: string;
     provider: string;
     model: string;
     queryText: string | null;
@@ -92,9 +109,10 @@ export interface NoteStore {
     noteIds: string[];
     summaryText: string;
   }): Promise<SummaryRecord>;
-  listSummaries(limit?: number): Promise<SummaryRecord[]>;
-  getSummaryById(idOrPrefix: string): Promise<GetSummaryByIdResult>;
+  listSummaries(workspaceId: string, limit?: number): Promise<SummaryRecord[]>;
+  getSummaryById(workspaceId: string, idOrPrefix: string): Promise<GetSummaryByIdResult>;
   saveThemesRun(input: {
+    workspaceId: string;
     provider: string;
     model: string;
     queryText: string | null;

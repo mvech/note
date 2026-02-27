@@ -9,6 +9,7 @@ import { createLlmClient } from './llm/index.js';
 import type { PromptPreset } from './llm/types.js';
 import { extractTags, inferKindFromTags, parseCaptureInput } from './parser.js';
 import { createNoteStore } from './store.js';
+import { getActiveWorkspaceSlug, setActiveWorkspaceSlug } from './workspaces.js';
 import type { ItemKind, ItemRecord, NoteKind, NoteRecord, QueryKind, SummaryRecord, ThemeItem } from './types.js';
 
 type CliIo = {
@@ -412,6 +413,7 @@ function usage() {
     'Usage:',
     '  note <text>',
     '  note -',
+    '  note ws <ls|create|use|current> ...',
     '  note ls [limit] [filters...] [--since Nd] [--kind K] [--long|--json]',
     '  note find <query> [--since Nd] [--kind K] [--long|--json]',
     '  note show <id|prefix> [--json]',
@@ -431,6 +433,10 @@ function usage() {
     '  note summaries 10',
     '  note themes #infra --provider ollama --save',
     '  note llm doctor --provider gemini --json',
+    '  note ws ls',
+    '  note ws create Team Architecture',
+    '  note ws use team-architecture',
+    '  note ws current',
     '  note import md ./docs',
     '  note ls --kind document --json',
     '  note rm abc123 --yes',
@@ -438,12 +444,12 @@ function usage() {
   ].join('\n');
 }
 
-async function selectNotesForQuery(store: ReturnType<typeof createNoteStore>, opts: CommonOptions) {
+async function selectNotesForQuery(store: ReturnType<typeof createNoteStore>, workspaceId: string, opts: CommonOptions) {
   const hasLeadingLimit = opts.remaining[0] && /^\d+$/.test(opts.remaining[0]);
   const limit = hasLeadingLimit ? Number.parseInt(opts.remaining[0]!, 10) : 20;
   const queryTokens = hasLeadingLimit ? opts.remaining.slice(1) : opts.remaining;
   const queryText = queryTokens.join(' ').trim();
-  const sourceItems = queryText ? await store.findItems(queryText) : await store.listItems();
+  const sourceItems = queryText ? await store.findItems(workspaceId, queryText) : await store.listItems(workspaceId);
   const filteredItems = applyItemFilters(sourceItems, {
     sinceMs: opts.sinceMs,
     kind: opts.kind ?? 'note'
@@ -482,13 +488,70 @@ export async function runCli(
     return 0;
   }
 
+  if (first === 'ws') {
+    const sub = rest[0];
+    const json = rest.includes('--json');
+    if (!sub || sub === 'ls') {
+      const workspaces = await store.listWorkspaces();
+      const activeSlug = getActiveWorkspaceSlug();
+      if (json) {
+        io.out(JSON.stringify({ active: activeSlug, workspaces }, null, 2));
+        return 0;
+      }
+      workspaces.forEach((ws) => io.out(`${ws.slug}${ws.slug === activeSlug ? ' *' : ''} | ${ws.name}`));
+      return 0;
+    }
+    if (sub === 'current') {
+      const activeSlug = getActiveWorkspaceSlug();
+      const workspace = await store.getWorkspaceBySlug(activeSlug);
+      if (json) {
+        io.out(JSON.stringify({ active: activeSlug, workspace }, null, 2));
+        return 0;
+      }
+      io.out(workspace ? `${workspace.slug} | ${workspace.name}` : activeSlug);
+      return 0;
+    }
+    if (sub === 'create') {
+      const name = rest.slice(1).filter((t) => t !== '--json').join(' ').trim();
+      if (!name) return io.err('Usage: note ws create <name> [--json]'), 1;
+      const created = await store.createWorkspace(name);
+      if (json) {
+        io.out(JSON.stringify(created, null, 2));
+        return 0;
+      }
+      io.out(`Created workspace ${created.slug} | ${created.name}`);
+      return 0;
+    }
+    if (sub === 'use') {
+      const slug = rest[1]?.trim().toLowerCase();
+      if (!slug) return io.err('Usage: note ws use <slug> [--json]'), 1;
+      const workspace = await store.getWorkspaceBySlug(slug);
+      if (!workspace) return io.err(`Workspace not found: ${slug}`), 1;
+      setActiveWorkspaceSlug(workspace.slug);
+      if (json) {
+        io.out(JSON.stringify({ active: workspace.slug, workspace }, null, 2));
+        return 0;
+      }
+      io.out(`Active workspace: ${workspace.slug} | ${workspace.name}`);
+      return 0;
+    }
+    io.err('Usage: note ws <ls|create|use|current> ...');
+    return 1;
+  }
+
+  const activeWorkspaceSlug = getActiveWorkspaceSlug();
+  const activeWorkspace = (await store.getWorkspaceBySlug(activeWorkspaceSlug)) ?? (await store.getWorkspaceBySlug('default'));
+  if (!activeWorkspace) return io.err('No workspace available. Create one with `note ws create <name>`.') , 1;
+  if (activeWorkspace.slug !== activeWorkspaceSlug) setActiveWorkspaceSlug(activeWorkspace.slug);
+  const workspaceId = activeWorkspace.id;
+
   if (first === 'ls') {
     const parsed = parseItemListOptions(rest);
     if ('error' in parsed) return io.err(parsed.error ?? 'Invalid options'), 1;
     const hasLeadingLimit = parsed.remaining[0] && /^\d+$/.test(parsed.remaining[0]);
     const limit = hasLeadingLimit ? Number.parseInt(parsed.remaining[0]!, 10) : 20;
     const queryText = (hasLeadingLimit ? parsed.remaining.slice(1) : parsed.remaining).join(' ').trim();
-    const sourceItems = queryText ? await store.findItems(queryText) : await store.listItems();
+    const sourceItems = queryText ? await store.findItems(workspaceId, queryText) : await store.listItems(workspaceId);
     const items = applyItemFilters(sourceItems, { sinceMs: parsed.sinceMs, kind: parsed.kind }).slice(
       0,
       Number.isFinite(limit) && limit > 0 ? limit : 20
@@ -503,7 +566,7 @@ export async function runCli(
     if ('error' in parsed) return io.err(parsed.error ?? 'Invalid options'), 1;
     const query = parsed.remaining.join(' ').trim();
     if (!query) return io.err('Missing query.'), io.err('Usage: note find <query>'), 1;
-    const items = applyItemFilters(await store.findItems(query), { sinceMs: parsed.sinceMs, kind: parsed.kind });
+    const items = applyItemFilters(await store.findItems(workspaceId, query), { sinceMs: parsed.sinceMs, kind: parsed.kind });
     if (items.length === 0) return io.out(parsed.output.json ? '[]' : 'No matching items.'), 0;
     emitItems(io, items, parsed.output);
     return 0;
@@ -514,7 +577,7 @@ export async function runCli(
     if ('error' in parsed) return io.err(parsed.error ?? 'Invalid options'), 1;
     const id = parsed.remaining[0]?.trim();
     if (!id) return io.err('Missing item id.'), io.err('Usage: note show <id|prefix>'), 1;
-    const result = await store.getItemById(id);
+    const result = await store.getItemById(workspaceId, id);
     if (result.status === 'not_found') return io.err(`Item not found: ${id}`), 1;
     if (result.status === 'ambiguous') {
       io.err(`Ambiguous item id prefix: ${id}`);
@@ -563,7 +626,7 @@ export async function runCli(
       return io.out(json ? JSON.stringify({ importedCount: 0, items: [] }, null, 2) : 'No markdown files found.'), 0;
     }
 
-    const existingItems = await store.listItems();
+    const existingItems = await store.listItems(workspaceId);
     const imported: ItemRecord[] = [];
     const skipped: Array<{ path: string; reason: string; existingItemId: string | null }> = [];
     for (const file of files) {
@@ -582,6 +645,7 @@ export async function runCli(
       const tags = extractTags(content);
       const title = firstMarkdownHeadingTitle(content);
       const item = await store.addItem({
+        workspaceId,
         kind: 'document',
         title,
         content,
@@ -620,7 +684,7 @@ export async function runCli(
     const id = rest[0]?.trim();
     if (!id) return io.err('Missing item id.'), io.err('Usage: note edit <id|prefix>'), 1;
     if (rest.length > 1) return io.err('Usage: note edit <id|prefix>'), 1;
-    const result = await store.getItemById(id);
+    const result = await store.getItemById(workspaceId, id);
     if (result.status === 'not_found') return io.err(`Item not found: ${id}`), 1;
     if (result.status === 'ambiguous') {
       io.err(`Ambiguous item id prefix: ${id}`);
@@ -646,7 +710,7 @@ export async function runCli(
       return 0;
     }
 
-    const updated = await store.updateItem(result.item.id, {
+    const updated = await store.updateItem(workspaceId, result.item.id, {
       title: firstMarkdownHeadingTitle(parsedEdited.rawText),
       content: parsedEdited.rawText,
       metadataJson: result.item.metadataJson,
@@ -679,7 +743,7 @@ export async function runCli(
     const id = positional[0]?.trim();
     if (!id || positional.length > 1) return io.err('Usage: note rm <id|prefix> [--yes] [--json]'), 1;
 
-    const result = await store.getItemById(id);
+    const result = await store.getItemById(workspaceId, id);
     if (result.status === 'not_found') return io.err(`Item not found: ${id}`), 1;
     if (result.status === 'ambiguous') {
       io.err(`Ambiguous item id prefix: ${id}`);
@@ -697,7 +761,7 @@ export async function runCli(
       }
     }
 
-    await store.deleteItem(result.item.id);
+    await store.deleteItem(workspaceId, result.item.id);
     if (json) {
       io.out(JSON.stringify({ deleted: true, id: result.item.id }, null, 2));
       return 0;
@@ -710,7 +774,7 @@ export async function runCli(
     const parsed = parseCommonOptions(rest);
     if ('error' in parsed) return io.err(parsed.error ?? 'Invalid options'), 1;
     if (parsed.remaining.length > 0) return io.err('Usage: note tags [--json]'), 1;
-    const tags = await store.listTags();
+    const tags = await store.listTags(workspaceId);
     if (parsed.output.json) return io.out(JSON.stringify(tags, null, 2)), 0;
     if (tags.length === 0) return io.out('No tags yet.'), 0;
     tags.forEach((tag) => io.out(`#${tag.tag} (${tag.count})`));
@@ -720,7 +784,7 @@ export async function runCli(
   if (first === 'summarize') {
     const parsed = parseCommonOptions(rest);
     if ('error' in parsed) return io.err(parsed.error ?? 'Invalid options'), 1;
-    const { notes, queryText } = await selectNotesForQuery(store, parsed);
+    const { notes, queryText } = await selectNotesForQuery(store, workspaceId, parsed);
     if (notes.length === 0) return io.out(parsed.output.json ? JSON.stringify({ summary: '', noteCount: 0, notes: [] }, null, 2) : 'No matching notes.'), 0;
 
     let client;
@@ -742,6 +806,7 @@ export async function runCli(
     let saved: SummaryRecord | null = null;
     if (parsed.save) {
       saved = await store.saveSummary({
+        workspaceId,
         provider: result.provider,
         model: result.model,
         queryText: queryText || null,
@@ -771,7 +836,7 @@ export async function runCli(
     const parsed = parseCommonOptions(rest);
     if ('error' in parsed) return io.err(parsed.error ?? 'Invalid options'), 1;
     const limit = parsed.remaining[0] ? Number.parseInt(parsed.remaining[0], 10) : 20;
-    const summaries = await store.listSummaries(Number.isFinite(limit) && limit > 0 ? limit : 20);
+    const summaries = await store.listSummaries(workspaceId, Number.isFinite(limit) && limit > 0 ? limit : 20);
     if (parsed.output.json) return io.out(JSON.stringify(summaries, null, 2)), 0;
     if (summaries.length === 0) return io.out('No saved summaries yet.'), 0;
     summaries.forEach((summary) => io.out(formatSummaryLine(summary)));
@@ -783,7 +848,7 @@ export async function runCli(
     if ('error' in parsed) return io.err(parsed.error ?? 'Invalid options'), 1;
     const id = parsed.remaining[0]?.trim();
     if (!id) return io.err('Missing summary id.'), io.err('Usage: note summary <id|prefix>'), 1;
-    const result = await store.getSummaryById(id);
+    const result = await store.getSummaryById(workspaceId, id);
     if (result.status === 'not_found') return io.err(`Summary not found: ${id}`), 1;
     if (result.status === 'ambiguous') {
       io.err(`Ambiguous summary id prefix: ${id}`);
@@ -798,7 +863,7 @@ export async function runCli(
   if (first === 'themes') {
     const parsed = parseCommonOptions(rest);
     if ('error' in parsed) return io.err(parsed.error ?? 'Invalid options'), 1;
-    const { notes, queryText } = await selectNotesForQuery(store, parsed);
+    const { notes, queryText } = await selectNotesForQuery(store, workspaceId, parsed);
     if (notes.length === 0) return io.out(parsed.output.json ? JSON.stringify({ themes: [], noteCount: 0 }, null, 2) : 'No matching notes.'), 0;
 
     let client;
@@ -822,6 +887,7 @@ export async function runCli(
     let savedThemeRunId: string | null = null;
     if (parsed.save && themes) {
       const saved = await store.saveThemesRun({
+        workspaceId,
         provider: llmResult.provider,
         model: llmResult.model,
         queryText: queryText || null,
@@ -891,6 +957,7 @@ export async function runCli(
   const parsedInput = parseCaptureInput(rawInput);
   if (!parsedInput.rawText) return io.err('Missing note text.'), 1;
   const noteItem = await store.addItem({
+    workspaceId,
     kind: 'note',
     title: firstMarkdownHeadingTitle(parsedInput.rawText),
     content: parsedInput.rawText,

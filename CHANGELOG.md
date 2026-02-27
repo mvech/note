@@ -24,3 +24,8 @@ This changelog is for human-readable summaries of changes landed on `develop`.
 - Fixed LLM filtering UX so `note summarize`/`note themes` now accept item kinds (for example `--kind document`) instead of only note sub-kinds.
 - Renamed summary/theme link storage to item terminology (`summary_items`, `theme_run_items`) and added automatic startup migration from the previous link-table names.
 - Added a general README section for `--json` + `jq` workflows (filtering, grouping, export, and safe bulk maintenance patterns).
+- Added workspace foundations for top-level hierarchy:
+  - `note ws ls/create/use/current`
+  - active workspace config
+  - workspace-scoped item/summarization/theme operations
+  - startup migration to backfill existing data into `default` workspace

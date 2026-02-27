@@ -12,7 +12,8 @@ import type {
   NoteStore,
   SummaryRecord,
   ThemeItem,
-  ThemeRunRecord
+  ThemeRunRecord,
+  WorkspaceRecord
 } from './types.js';
 
 function nowIso() {
@@ -68,6 +69,13 @@ function tableExists(dbPath: string, tableName: string): boolean {
   const sql = `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ${sqlString(tableName)};`;
   const rows = readJsonRows(runSqlite(dbPath, sql, true), (row: { name: string }) => row.name);
   return rows.length > 0;
+}
+
+function columnExists(dbPath: string, tableName: string, columnName: string): boolean {
+  if (!tableExists(dbPath, tableName)) return false;
+  const sql = `PRAGMA table_info(${tableName});`;
+  const rows = readJsonRows(runSqlite(dbPath, sql, true), (row: { name: string }) => row.name);
+  return rows.includes(columnName);
 }
 
 function parseTagsCsv(csv: string | null | undefined): string[] {
@@ -130,6 +138,16 @@ function mapThemeRunRow(row: Record<string, unknown>): ThemeRunRecord {
   };
 }
 
+function mapWorkspaceRow(row: Record<string, unknown>): WorkspaceRecord {
+  return {
+    id: String(row.id),
+    slug: String(row.slug),
+    name: String(row.name),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at)
+  };
+}
+
 function readJsonRows<T extends Record<string, unknown>, U>(output: string, mapper: (row: T) => U): U[] {
   const trimmed = output.trim();
   if (!trimmed) {
@@ -153,8 +171,16 @@ export class SqliteNoteStore implements NoteStore {
       this.dbPath,
       [
         'PRAGMA journal_mode=WAL;',
+        'CREATE TABLE IF NOT EXISTS workspaces (',
+        "  id TEXT PRIMARY KEY,",
+        '  slug TEXT NOT NULL UNIQUE,',
+        '  name TEXT NOT NULL,',
+        '  created_at TEXT NOT NULL,',
+        '  updated_at TEXT NOT NULL',
+        ');',
         'CREATE TABLE IF NOT EXISTS items (',
         '  id TEXT PRIMARY KEY,',
+        '  workspace_id TEXT NOT NULL DEFAULT \'default\',',
         '  kind TEXT NOT NULL,',
         '  title TEXT NULL,',
         '  content TEXT NOT NULL,',
@@ -173,6 +199,7 @@ export class SqliteNoteStore implements NoteStore {
         'CREATE INDEX IF NOT EXISTS idx_items_created_at ON items(created_at DESC);',
         'CREATE TABLE IF NOT EXISTS summaries (',
         '  id TEXT PRIMARY KEY,',
+        '  workspace_id TEXT NOT NULL DEFAULT \'default\',',
         '  created_at TEXT NOT NULL,',
         '  provider TEXT NOT NULL,',
         '  model TEXT NOT NULL,',
@@ -191,6 +218,7 @@ export class SqliteNoteStore implements NoteStore {
         'CREATE INDEX IF NOT EXISTS idx_summaries_created_at ON summaries(created_at DESC);',
         'CREATE TABLE IF NOT EXISTS theme_runs (',
         '  id TEXT PRIMARY KEY,',
+        '  workspace_id TEXT NOT NULL DEFAULT \'default\',',
         '  created_at TEXT NOT NULL,',
         '  provider TEXT NOT NULL,',
         '  model TEXT NOT NULL,',
@@ -209,6 +237,26 @@ export class SqliteNoteStore implements NoteStore {
         'CREATE INDEX IF NOT EXISTS idx_theme_runs_created_at ON theme_runs(created_at DESC);'
       ].join('\n')
     );
+
+    if (!columnExists(this.dbPath, 'items', 'workspace_id')) {
+      runSqlite(this.dbPath, "ALTER TABLE items ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default';");
+    }
+    if (!columnExists(this.dbPath, 'summaries', 'workspace_id')) {
+      runSqlite(this.dbPath, "ALTER TABLE summaries ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default';");
+    }
+    if (!columnExists(this.dbPath, 'theme_runs', 'workspace_id')) {
+      runSqlite(this.dbPath, "ALTER TABLE theme_runs ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default';");
+    }
+
+    const defaultWorkspaceSql = [
+      'BEGIN;',
+      "INSERT OR IGNORE INTO workspaces (id, slug, name, created_at, updated_at) VALUES ('default', 'default', 'Default', datetime('now'), datetime('now'));",
+      "UPDATE items SET workspace_id = 'default' WHERE workspace_id IS NULL OR workspace_id = '';",
+      "UPDATE summaries SET workspace_id = 'default' WHERE workspace_id IS NULL OR workspace_id = '';",
+      "UPDATE theme_runs SET workspace_id = 'default' WHERE workspace_id IS NULL OR workspace_id = '';",
+      'COMMIT;'
+    ].join('\n');
+    runSqlite(this.dbPath, defaultWorkspaceSql);
 
     // One-time compatibility migration from old link-table naming.
     const migrateStatements: string[] = [];
@@ -229,7 +277,56 @@ export class SqliteNoteStore implements NoteStore {
     this.initialized = true;
   }
 
+  async listWorkspaces(): Promise<WorkspaceRecord[]> {
+    this.init();
+    const sql = `SELECT id, slug, name, created_at, updated_at FROM workspaces ORDER BY created_at ASC;`;
+    return readJsonRows(runSqlite(this.dbPath, sql, true), mapWorkspaceRow);
+  }
+
+  async getWorkspaceBySlug(slug: string): Promise<WorkspaceRecord | null> {
+    this.init();
+    const normalized = slug.trim().toLowerCase();
+    if (!normalized) return null;
+    const sql = `
+      SELECT id, slug, name, created_at, updated_at
+      FROM workspaces
+      WHERE slug = ${sqlString(normalized)}
+      LIMIT 1;
+    `;
+    const rows = readJsonRows(runSqlite(this.dbPath, sql, true), mapWorkspaceRow);
+    return rows[0] ?? null;
+  }
+
+  async createWorkspace(name: string): Promise<WorkspaceRecord> {
+    this.init();
+    const trimmed = name.trim();
+    if (!trimmed) throw new Error('Workspace name is required.');
+    const baseSlug = trimmed
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'workspace';
+
+    const existing = await this.listWorkspaces();
+    const slugs = new Set(existing.map((ws) => ws.slug));
+    let slug = baseSlug;
+    let suffix = 2;
+    while (slugs.has(slug)) {
+      slug = `${baseSlug}-${suffix}`;
+      suffix += 1;
+    }
+
+    const id = makeId();
+    const timestamp = nowIso();
+    const sql = `
+      INSERT INTO workspaces (id, slug, name, created_at, updated_at)
+      VALUES (${sqlString(id)}, ${sqlString(slug)}, ${sqlString(trimmed)}, ${sqlString(timestamp)}, ${sqlString(timestamp)});
+    `;
+    runSqlite(this.dbPath, sql);
+    return { id, slug, name: trimmed, createdAt: timestamp, updatedAt: timestamp };
+  }
+
   async addItem(input: {
+    workspaceId: string;
     kind: ItemKind;
     title: string | null;
     content: string;
@@ -243,8 +340,8 @@ export class SqliteNoteStore implements NoteStore {
     const timestamp = nowIso();
     const statements = [
       'BEGIN;',
-      `INSERT INTO items (id, kind, title, content, source_type, source_uri, metadata_json, created_at, updated_at)
-       VALUES (${sqlString(id)}, ${sqlString(input.kind)}, ${sqlNullable(input.title)}, ${sqlString(input.content)}, ${sqlString(input.sourceType)},
+      `INSERT INTO items (id, workspace_id, kind, title, content, source_type, source_uri, metadata_json, created_at, updated_at)
+       VALUES (${sqlString(id)}, ${sqlString(input.workspaceId)}, ${sqlString(input.kind)}, ${sqlNullable(input.title)}, ${sqlString(input.content)}, ${sqlString(input.sourceType)},
        ${sqlNullable(input.sourceUri)}, ${sqlNullable(input.metadataJson)}, ${sqlString(timestamp)}, ${sqlString(timestamp)});`,
       ...input.tags.map((tag) => `INSERT INTO item_tags (item_id, tag) VALUES (${sqlString(id)}, ${sqlString(tag)});`),
       'COMMIT;'
@@ -264,7 +361,7 @@ export class SqliteNoteStore implements NoteStore {
     };
   }
 
-  async listItems(): Promise<ItemRecord[]> {
+  async listItems(workspaceId: string): Promise<ItemRecord[]> {
     this.init();
     const sql = `
       SELECT
@@ -279,17 +376,18 @@ export class SqliteNoteStore implements NoteStore {
         i.updated_at,
         COALESCE((SELECT group_concat(tag, ',') FROM item_tags it WHERE it.item_id = i.id ORDER BY tag), '') AS tags_csv
       FROM items i
+      WHERE i.workspace_id = ${sqlString(workspaceId)}
       ORDER BY i.created_at DESC;
     `;
     return readJsonRows(runSqlite(this.dbPath, sql, true), mapItemRow);
   }
 
-  async findItems(query: string): Promise<ItemRecord[]> {
-    return filterByQueryTextAndTagsForItems(await this.listItems(), query);
+  async findItems(workspaceId: string, query: string): Promise<ItemRecord[]> {
+    return filterByQueryTextAndTagsForItems(await this.listItems(workspaceId), query);
   }
 
-  async getItemById(idOrPrefix: string): Promise<GetItemByIdResult> {
-    const items = await this.listItems();
+  async getItemById(workspaceId: string, idOrPrefix: string): Promise<GetItemByIdResult> {
+    const items = await this.listItems(workspaceId);
     const exact = items.find((item) => item.id === idOrPrefix);
     if (exact) return { status: 'found', item: exact };
     const prefixMatches = items.filter((item) => item.id.startsWith(idOrPrefix));
@@ -298,9 +396,9 @@ export class SqliteNoteStore implements NoteStore {
     return { status: 'ambiguous', matches: prefixMatches.slice(0, 10) };
   }
 
-  async updateItem(id: string, input: { title: string | null; content: string; metadataJson: string | null; tags: string[] }): Promise<ItemRecord> {
+  async updateItem(workspaceId: string, id: string, input: { title: string | null; content: string; metadataJson: string | null; tags: string[] }): Promise<ItemRecord> {
     this.init();
-    const existing = await this.getItemById(id);
+    const existing = await this.getItemById(workspaceId, id);
     if (existing.status !== 'found') {
       throw new Error(`Item not found: ${id}`);
     }
@@ -309,7 +407,7 @@ export class SqliteNoteStore implements NoteStore {
       'BEGIN;',
       `UPDATE items SET title = ${sqlNullable(input.title)}, content = ${sqlString(input.content)}, metadata_json = ${sqlNullable(
         input.metadataJson
-      )}, updated_at = ${sqlString(updatedAt)} WHERE id = ${sqlString(id)};`,
+      )}, updated_at = ${sqlString(updatedAt)} WHERE id = ${sqlString(id)} AND workspace_id = ${sqlString(workspaceId)};`,
       `DELETE FROM item_tags WHERE item_id = ${sqlString(id)};`,
       ...input.tags.map((tag) => `INSERT INTO item_tags (item_id, tag) VALUES (${sqlString(id)}, ${sqlString(tag)});`),
       'COMMIT;'
@@ -325,26 +423,27 @@ export class SqliteNoteStore implements NoteStore {
     };
   }
 
-  async deleteItem(id: string): Promise<void> {
+  async deleteItem(workspaceId: string, id: string): Promise<void> {
     this.init();
     const statements = [
       'BEGIN;',
       `DELETE FROM item_tags WHERE item_id = ${sqlString(id)};`,
       `DELETE FROM summary_items WHERE item_id = ${sqlString(id)};`,
       `DELETE FROM theme_run_items WHERE item_id = ${sqlString(id)};`,
-      `DELETE FROM items WHERE id = ${sqlString(id)};`,
+      `DELETE FROM items WHERE id = ${sqlString(id)} AND workspace_id = ${sqlString(workspaceId)};`,
       'COMMIT;'
     ];
     runSqlite(this.dbPath, statements.join('\n'));
   }
 
-  async listTags(): Promise<Array<{ tag: string; count: number }>> {
+  async listTags(workspaceId: string): Promise<Array<{ tag: string; count: number }>> {
     this.init();
     const sql = `
       SELECT it.tag AS tag, COUNT(*) AS count
       FROM item_tags it
       JOIN items i ON i.id = it.item_id
       WHERE i.kind = 'note'
+        AND i.workspace_id = ${sqlString(workspaceId)}
       GROUP BY it.tag
       ORDER BY count DESC, tag ASC;
     `;
@@ -356,6 +455,7 @@ export class SqliteNoteStore implements NoteStore {
   }
 
   async saveSummary(input: {
+    workspaceId: string;
     provider: string;
     model: string;
     queryText: string | null;
@@ -370,8 +470,8 @@ export class SqliteNoteStore implements NoteStore {
     const createdAt = nowIso();
     const statements = [
       'BEGIN;',
-      `INSERT INTO summaries (id, created_at, provider, model, query_text, since_window, kind_filter, preset, note_count, summary_text)
-       VALUES (${sqlString(id)}, ${sqlString(createdAt)}, ${sqlString(input.provider)}, ${sqlString(input.model)}, ${sqlNullable(
+      `INSERT INTO summaries (id, workspace_id, created_at, provider, model, query_text, since_window, kind_filter, preset, note_count, summary_text)
+       VALUES (${sqlString(id)}, ${sqlString(input.workspaceId)}, ${sqlString(createdAt)}, ${sqlString(input.provider)}, ${sqlString(input.model)}, ${sqlNullable(
         input.queryText
       )}, ${sqlNullable(input.sinceWindow)}, ${sqlNullable(input.kindFilter)}, ${sqlNullable(input.preset)}, ${input.noteIds.length}, ${sqlString(
         input.summaryText
@@ -395,16 +495,16 @@ export class SqliteNoteStore implements NoteStore {
     };
   }
 
-  async listSummaries(limit = 20): Promise<SummaryRecord[]> {
+  async listSummaries(workspaceId: string, limit = 20): Promise<SummaryRecord[]> {
     this.init();
     const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.trunc(limit) : 20;
-    const sql = `SELECT * FROM summaries ORDER BY created_at DESC LIMIT ${safeLimit};`;
+    const sql = `SELECT * FROM summaries WHERE workspace_id = ${sqlString(workspaceId)} ORDER BY created_at DESC LIMIT ${safeLimit};`;
     return readJsonRows(runSqlite(this.dbPath, sql, true), mapSummaryRow);
   }
 
-  async getSummaryById(idOrPrefix: string): Promise<GetSummaryByIdResult> {
+  async getSummaryById(workspaceId: string, idOrPrefix: string): Promise<GetSummaryByIdResult> {
     this.init();
-    const summaries = await this.listSummaries(500);
+    const summaries = await this.listSummaries(workspaceId, 500);
     const exact = summaries.find((summary) => summary.id === idOrPrefix);
     const chosen = exact ?? null;
 
@@ -413,19 +513,19 @@ export class SqliteNoteStore implements NoteStore {
       if (prefixMatches.length === 0) return { status: 'not_found' };
       if (prefixMatches.length > 1) return { status: 'ambiguous', matches: prefixMatches.slice(0, 10) };
       const summary = prefixMatches[0];
-      const notes = this.getNotesForSummary(summary.id);
+      const notes = this.getNotesForSummary(workspaceId, summary.id);
       return { status: 'found', summary, notes: await notes };
     }
 
-    return { status: 'found', summary: chosen, notes: await this.getNotesForSummary(chosen.id) };
+    return { status: 'found', summary: chosen, notes: await this.getNotesForSummary(workspaceId, chosen.id) };
   }
 
-  private async getNotesForSummary(summaryId: string): Promise<NoteRecord[]> {
+  private async getNotesForSummary(workspaceId: string, summaryId: string): Promise<NoteRecord[]> {
     const linkSql = `SELECT item_id FROM summary_items WHERE summary_id = ${sqlString(summaryId)};`;
     const linked = readJsonRows(runSqlite(this.dbPath, linkSql, true), (row: { item_id: string }) => row.item_id);
     if (linked.length === 0) return [];
 
-    const itemNotes = (await this.listItems())
+    const itemNotes = (await this.listItems(workspaceId))
       .filter((item) => item.kind === 'note')
       .map<NoteRecord>((item) => ({
         id: item.id,
@@ -445,6 +545,7 @@ export class SqliteNoteStore implements NoteStore {
   }
 
   async saveThemesRun(input: {
+    workspaceId: string;
     provider: string;
     model: string;
     queryText: string | null;
@@ -460,8 +561,8 @@ export class SqliteNoteStore implements NoteStore {
     const themesSerialized = JSON.stringify(input.themesJson);
     const statements = [
       'BEGIN;',
-      `INSERT INTO theme_runs (id, created_at, provider, model, query_text, since_window, kind_filter, note_count, themes_json, raw_output)
-       VALUES (${sqlString(id)}, ${sqlString(createdAt)}, ${sqlString(input.provider)}, ${sqlString(input.model)}, ${sqlNullable(
+      `INSERT INTO theme_runs (id, workspace_id, created_at, provider, model, query_text, since_window, kind_filter, note_count, themes_json, raw_output)
+       VALUES (${sqlString(id)}, ${sqlString(input.workspaceId)}, ${sqlString(createdAt)}, ${sqlString(input.provider)}, ${sqlString(input.model)}, ${sqlNullable(
         input.queryText
       )}, ${sqlNullable(input.sinceWindow)}, ${sqlNullable(input.kindFilter)}, ${input.noteIds.length}, ${sqlString(themesSerialized)}, ${sqlString(
         input.rawOutput
