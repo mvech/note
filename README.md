@@ -152,6 +152,40 @@ note ls 500 --kind document --json | jq -r '.[] | select(.sourceUri | contains("
 note ls 500 --kind document --json | jq -r '.[] | select(.sourceUri | contains("...")) | .id' | xargs -n1 note rm --yes
 ```
 
+`jq` basics cheat sheet:
+
+```bash
+# Pretty-print JSON
+jq
+
+# Read field
+jq '.field'
+
+# Iterate array
+jq '.[]'
+
+# Filter rows
+jq '.[] | select(.kind == "document")'
+
+# Keep only selected fields
+jq '.[] | {id, kind, title}'
+
+# Count items
+jq 'length'
+
+# Group/count by key
+jq 'group_by(.kind) | map({kind: .[0].kind, count: length})'
+
+# Raw string output (for xargs/pipes)
+jq -r '.[] | .id'
+```
+
+Example pipeline:
+
+```bash
+note ls 500 --kind document --json | jq -r '.[] | .id' | xargs -n1 note show
+```
+
 `note import md` dedupes by `sourceUri + file hash`:
 
 - re-importing unchanged markdown files is skipped

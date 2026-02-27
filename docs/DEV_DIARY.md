@@ -584,3 +584,28 @@ Agent-facing log of work performed, decisions made, and rationale.
   - `note archive <id>` hides from default `ls` and appears in `ls --archived`
   - `note unarchive <id>` returns item to active listing
   - `note mv <id> --to <workspace>` moves item between workspace-scoped listings
+
+## 2026-02-26 - README: `jq` Basics Cheat Sheet
+
+### Tasks
+
+- Added a concise `jq` basics section to README for users new to `jq`.
+- Included core operators and patterns:
+  - pretty-print
+  - field access
+  - array iteration
+  - filtering with `select`
+  - projection
+  - counting
+  - grouping
+  - raw output mode (`-r`)
+- Added one note-specific pipeline example (`ls --json` -> `jq` -> `xargs note show`).
+
+### Decisions
+
+- Keep the cheat sheet short and practical; avoid deep `jq` theory in core docs.
+- Keep advanced cleanup examples in the existing JSON workflow section.
+
+### Test Results
+
+- `npm run check` passed (`dev-check passed`)
