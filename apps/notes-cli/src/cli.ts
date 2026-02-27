@@ -41,6 +41,7 @@ type ItemListOptions = {
   sinceMs: number | null;
   sinceRaw: string | null;
   kind: ItemKind | NoteKind | null;
+  visibility: 'active' | 'archived' | 'all';
   output: OutputMode;
   remaining: string[];
 };
@@ -280,6 +281,7 @@ function parseItemListOptions(args: string[]) {
   let sinceMs: number | null = null;
   let sinceRaw: string | null = null;
   let kind: ItemKind | NoteKind | null = null;
+  let visibility: 'active' | 'archived' | 'all' = 'active';
   let json = false;
   let long = false;
   const remaining: string[] = [];
@@ -292,6 +294,14 @@ function parseItemListOptions(args: string[]) {
     }
     if (token === '--long') {
       long = true;
+      continue;
+    }
+    if (token === '--archived') {
+      visibility = 'archived';
+      continue;
+    }
+    if (token === '--all') {
+      visibility = 'all';
       continue;
     }
     if (token === '--since') {
@@ -318,7 +328,7 @@ function parseItemListOptions(args: string[]) {
   }
 
   if (json && long) return { error: 'Use either --json or --long, not both' } as const;
-  return { sinceMs, sinceRaw, kind, output: { json, long }, remaining } satisfies ItemListOptions;
+  return { sinceMs, sinceRaw, kind, visibility, output: { json, long }, remaining } satisfies ItemListOptions;
 }
 
 function applyItemFilters(items: ItemRecord[], options: { sinceMs: number | null; kind: ItemKind | NoteKind | null }) {
@@ -414,9 +424,12 @@ function usage() {
     '  note <text>',
     '  note -',
     '  note ws <ls|create|use|current> ...',
-    '  note ls [limit] [filters...] [--since Nd] [--kind K] [--long|--json]',
-    '  note find <query> [--since Nd] [--kind K] [--long|--json]',
+    '  note ls [limit] [filters...] [--since Nd] [--kind K] [--archived|--all] [--long|--json]',
+    '  note find <query> [--since Nd] [--kind K] [--archived|--all] [--long|--json]',
     '  note show <id|prefix> [--json]',
+    '  note mv <id|prefix> --to <workspace-slug> [--json]',
+    '  note archive <id|prefix> [--json]',
+    '  note unarchive <id|prefix> [--json]',
     '  note import md <file|dir> [--json]',
     '  note edit <id|prefix>',
     '  note rm <id|prefix> [--yes] [--json]',
@@ -437,6 +450,9 @@ function usage() {
     '  note ws create Team Architecture',
     '  note ws use team-architecture',
     '  note ws current',
+    '  note mv abc123 --to default',
+    '  note archive abc123',
+    '  note ls --archived --json',
     '  note import md ./docs',
     '  note ls --kind document --json',
     '  note rm abc123 --yes',
@@ -551,7 +567,9 @@ export async function runCli(
     const hasLeadingLimit = parsed.remaining[0] && /^\d+$/.test(parsed.remaining[0]);
     const limit = hasLeadingLimit ? Number.parseInt(parsed.remaining[0]!, 10) : 20;
     const queryText = (hasLeadingLimit ? parsed.remaining.slice(1) : parsed.remaining).join(' ').trim();
-    const sourceItems = queryText ? await store.findItems(workspaceId, queryText) : await store.listItems(workspaceId);
+    const sourceItems = queryText
+      ? await store.findItems(workspaceId, queryText, parsed.visibility)
+      : await store.listItems(workspaceId, parsed.visibility);
     const items = applyItemFilters(sourceItems, { sinceMs: parsed.sinceMs, kind: parsed.kind }).slice(
       0,
       Number.isFinite(limit) && limit > 0 ? limit : 20
@@ -566,7 +584,7 @@ export async function runCli(
     if ('error' in parsed) return io.err(parsed.error ?? 'Invalid options'), 1;
     const query = parsed.remaining.join(' ').trim();
     if (!query) return io.err('Missing query.'), io.err('Usage: note find <query>'), 1;
-    const items = applyItemFilters(await store.findItems(workspaceId, query), { sinceMs: parsed.sinceMs, kind: parsed.kind });
+    const items = applyItemFilters(await store.findItems(workspaceId, query, parsed.visibility), { sinceMs: parsed.sinceMs, kind: parsed.kind });
     if (items.length === 0) return io.out(parsed.output.json ? '[]' : 'No matching items.'), 0;
     emitItems(io, items, parsed.output);
     return 0;
@@ -593,6 +611,96 @@ export async function runCli(
       return 0;
     }
     io.out(formatItemDetail(result.item));
+    return 0;
+  }
+
+  if (first === 'mv') {
+    let json = false;
+    let targetSlug: string | null = null;
+    const positional: string[] = [];
+    for (let index = 0; index < rest.length; index += 1) {
+      const token = rest[index];
+      if (token === '--json') {
+        json = true;
+        continue;
+      }
+      if (token === '--to') {
+        const value = rest[index + 1];
+        if (!value) return io.err('Missing value for --to'), 1;
+        targetSlug = value.trim().toLowerCase();
+        index += 1;
+        continue;
+      }
+      positional.push(token);
+    }
+    const id = positional[0]?.trim();
+    if (!id || positional.length > 1 || !targetSlug) return io.err('Usage: note mv <id|prefix> --to <workspace-slug> [--json]'), 1;
+
+    const targetWorkspace = await store.getWorkspaceBySlug(targetSlug);
+    if (!targetWorkspace) return io.err(`Workspace not found: ${targetSlug}`), 1;
+    if (targetWorkspace.id === workspaceId) return io.err(`Item is already in workspace: ${targetWorkspace.slug}`), 1;
+
+    const result = await store.getItemById(workspaceId, id);
+    if (result.status === 'not_found') return io.err(`Item not found: ${id}`), 1;
+    if (result.status === 'ambiguous') {
+      io.err(`Ambiguous item id prefix: ${id}`);
+      result.matches.forEach((match) => io.err(`  ${formatItemLine(match)}`));
+      return 1;
+    }
+
+    const moved = await store.moveItem(workspaceId, result.item.id, targetWorkspace.id);
+    if (json) {
+      io.out(JSON.stringify({ moved: true, id: moved.id, toWorkspace: targetWorkspace.slug }, null, 2));
+      return 0;
+    }
+    io.out(`Moved item ${moved.id} to workspace ${targetWorkspace.slug}`);
+    return 0;
+  }
+
+  if (first === 'archive' || first === 'unarchive') {
+    let json = false;
+    const positional: string[] = [];
+    for (const token of rest) {
+      if (token === '--json') {
+        json = true;
+        continue;
+      }
+      positional.push(token);
+    }
+    const id = positional[0]?.trim();
+    if (!id || positional.length > 1) {
+      io.err(first === 'archive' ? 'Usage: note archive <id|prefix> [--json]' : 'Usage: note unarchive <id|prefix> [--json]');
+      return 1;
+    }
+
+    const result = await store.getItemById(workspaceId, id);
+    if (result.status === 'not_found') return io.err(`Item not found: ${id}`), 1;
+    if (result.status === 'ambiguous') {
+      io.err(`Ambiguous item id prefix: ${id}`);
+      result.matches.forEach((match) => io.err(`  ${formatItemLine(match)}`));
+      return 1;
+    }
+
+    const updated =
+      first === 'archive'
+        ? await store.archiveItem(workspaceId, result.item.id)
+        : await store.unarchiveItem(workspaceId, result.item.id);
+
+    if (json) {
+      io.out(
+        JSON.stringify(
+          {
+            id: updated.id,
+            archived: Boolean(updated.archivedAt),
+            archivedAt: updated.archivedAt
+          },
+          null,
+          2
+        )
+      );
+      return 0;
+    }
+    io.out(first === 'archive' ? `Archived item ${updated.id}` : `Unarchived item ${updated.id}`);
     return 0;
   }
 

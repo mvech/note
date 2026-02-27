@@ -87,6 +87,7 @@ Workspace behavior:
 - all item commands operate in the active workspace
 - default workspace is `default`
 - active workspace is stored in local config (`~/.config/docwiz/config.json`)
+- use `note mv <id> --to <workspace-slug>` to move items between workspaces
 
 Recall:
 
@@ -95,10 +96,15 @@ note ls
 note ls --kind note
 note ls #infra
 note ls --kind document
+note ls --archived
+note ls --all --kind document
 note ls 10 #infra --since 7d
 note ls --kind reminder --long
 note find aws #infra --json
 note show <id-or-prefix>
+note archive <id-or-prefix>
+note unarchive <id-or-prefix>
+note mv <id-or-prefix> --to <workspace-slug>
 note edit <id-or-prefix>
 note rm <id-or-prefix> --yes
 note tags
@@ -113,6 +119,12 @@ note ls --kind document --json
 note find #architecture decision --kind document
 note show <item-id-or-prefix>
 ```
+
+Archive behavior:
+
+- `note ls` / `note find` show active items by default
+- use `--archived` to query archived-only items
+- use `--all` to include both active and archived items
 
 JSON + `jq` workflows:
 

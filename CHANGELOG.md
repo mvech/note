@@ -29,3 +29,7 @@ This changelog is for human-readable summaries of changes landed on `develop`.
   - active workspace config
   - workspace-scoped item/summarization/theme operations
   - startup migration to backfill existing data into `default` workspace
+- Added housekeeping commands for large collections:
+  - `note mv <id|prefix> --to <workspace-slug>`
+  - `note archive <id|prefix>` / `note unarchive <id|prefix>`
+  - `note ls/find --archived` and `--all` visibility controls

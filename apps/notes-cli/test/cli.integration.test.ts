@@ -102,6 +102,81 @@ test('workspace commands create/use/current and isolate item listings', async ()
   });
 });
 
+test('mv moves items between workspaces', async () => {
+  await withTempStore(async () => {
+    await runCli(['ws', 'create', 'Archive'], createIo().io);
+
+    const cap = createIo();
+    await runCli(['Move', 'me', '#ops'], cap.io);
+    const id = /Saved note ([^\s]+)/.exec(cap.out[0] ?? '')?.[1];
+    assert.ok(id);
+
+    const mvIo = createIo();
+    const mvCode = await runCli(['mv', id!, '--to', 'archive', '--json'], mvIo.io);
+    assert.equal(mvCode, 0);
+    const mvParsed = JSON.parse(mvIo.out.join('\n')) as { moved: boolean; toWorkspace: string };
+    assert.equal(mvParsed.moved, true);
+    assert.equal(mvParsed.toWorkspace, 'archive');
+
+    const defaultLs = createIo();
+    await runCli(['ls', '--json'], defaultLs.io);
+    assert.deepEqual(JSON.parse(defaultLs.out.join('\n')), []);
+
+    await runCli(['ws', 'use', 'archive'], createIo().io);
+    const archiveLs = createIo();
+    await runCli(['ls', '--json'], archiveLs.io);
+    const items = JSON.parse(archiveLs.out.join('\n')) as Array<{ id: string }>;
+    assert.equal(items.length, 1);
+    assert.equal(items[0]?.id, id);
+  });
+});
+
+test('archive and unarchive affect ls/find visibility flags', async () => {
+  await withTempStore(async () => {
+    const cap = createIo();
+    await runCli(['Need', 'cleanup', 'later', '#ops'], cap.io);
+    const id = /Saved note ([^\s]+)/.exec(cap.out[0] ?? '')?.[1];
+    assert.ok(id);
+
+    const archiveIo = createIo();
+    const archiveCode = await runCli(['archive', id!, '--json'], archiveIo.io);
+    assert.equal(archiveCode, 0);
+    const archived = JSON.parse(archiveIo.out.join('\n')) as { archived: boolean };
+    assert.equal(archived.archived, true);
+
+    const defaultLs = createIo();
+    await runCli(['ls', '--json'], defaultLs.io);
+    assert.deepEqual(JSON.parse(defaultLs.out.join('\n')), []);
+
+    const archivedLs = createIo();
+    await runCli(['ls', '--archived', '--json'], archivedLs.io);
+    const archivedItems = JSON.parse(archivedLs.out.join('\n')) as Array<{ id: string }>;
+    assert.equal(archivedItems.length, 1);
+    assert.equal(archivedItems[0]?.id, id);
+
+    const findDefault = createIo();
+    await runCli(['find', 'cleanup', '--json'], findDefault.io);
+    assert.deepEqual(JSON.parse(findDefault.out.join('\n')), []);
+
+    const findArchived = createIo();
+    await runCli(['find', 'cleanup', '--archived', '--json'], findArchived.io);
+    const findArchivedItems = JSON.parse(findArchived.out.join('\n')) as Array<{ id: string }>;
+    assert.equal(findArchivedItems.length, 1);
+
+    const unarchiveIo = createIo();
+    const unarchiveCode = await runCli(['unarchive', id!, '--json'], unarchiveIo.io);
+    assert.equal(unarchiveCode, 0);
+    const unarchived = JSON.parse(unarchiveIo.out.join('\n')) as { archived: boolean };
+    assert.equal(unarchived.archived, false);
+
+    const lsAfter = createIo();
+    await runCli(['ls', '--json'], lsAfter.io);
+    const activeItems = JSON.parse(lsAfter.out.join('\n')) as Array<{ id: string }>;
+    assert.equal(activeItems.length, 1);
+    assert.equal(activeItems[0]?.id, id);
+  });
+});
+
 test('ls supports text/tag filters plus --kind and --since', async () => {
   await withTempStore(async () => {
     await runCli(['AWS', 'invoice', 'follow-up', '#infra', '#admin', '#task'], createIo().io);

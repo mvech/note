@@ -109,6 +109,7 @@ function mapItemRow(row: Record<string, unknown>): ItemRecord {
     sourceType: String(row.source_type),
     sourceUri: row.source_uri == null ? null : String(row.source_uri),
     metadataJson: row.metadata_json == null ? null : String(row.metadata_json),
+    archivedAt: row.archived_at == null ? null : String(row.archived_at),
     tags: parseTagsCsv((row.tags_csv as string | null | undefined) ?? ''),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at)
@@ -187,6 +188,7 @@ export class SqliteNoteStore implements NoteStore {
         '  source_type TEXT NOT NULL,',
         '  source_uri TEXT NULL,',
         '  metadata_json TEXT NULL,',
+        '  archived_at TEXT NULL,',
         '  created_at TEXT NOT NULL,',
         '  updated_at TEXT NOT NULL',
         ');',
@@ -240,6 +242,9 @@ export class SqliteNoteStore implements NoteStore {
 
     if (!columnExists(this.dbPath, 'items', 'workspace_id')) {
       runSqlite(this.dbPath, "ALTER TABLE items ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default';");
+    }
+    if (!columnExists(this.dbPath, 'items', 'archived_at')) {
+      runSqlite(this.dbPath, 'ALTER TABLE items ADD COLUMN archived_at TEXT NULL;');
     }
     if (!columnExists(this.dbPath, 'summaries', 'workspace_id')) {
       runSqlite(this.dbPath, "ALTER TABLE summaries ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default';");
@@ -340,9 +345,9 @@ export class SqliteNoteStore implements NoteStore {
     const timestamp = nowIso();
     const statements = [
       'BEGIN;',
-      `INSERT INTO items (id, workspace_id, kind, title, content, source_type, source_uri, metadata_json, created_at, updated_at)
+      `INSERT INTO items (id, workspace_id, kind, title, content, source_type, source_uri, metadata_json, archived_at, created_at, updated_at)
        VALUES (${sqlString(id)}, ${sqlString(input.workspaceId)}, ${sqlString(input.kind)}, ${sqlNullable(input.title)}, ${sqlString(input.content)}, ${sqlString(input.sourceType)},
-       ${sqlNullable(input.sourceUri)}, ${sqlNullable(input.metadataJson)}, ${sqlString(timestamp)}, ${sqlString(timestamp)});`,
+       ${sqlNullable(input.sourceUri)}, ${sqlNullable(input.metadataJson)}, NULL, ${sqlString(timestamp)}, ${sqlString(timestamp)});`,
       ...input.tags.map((tag) => `INSERT INTO item_tags (item_id, tag) VALUES (${sqlString(id)}, ${sqlString(tag)});`),
       'COMMIT;'
     ];
@@ -355,14 +360,21 @@ export class SqliteNoteStore implements NoteStore {
       sourceType: input.sourceType,
       sourceUri: input.sourceUri,
       metadataJson: input.metadataJson,
+      archivedAt: null,
       tags: input.tags,
       createdAt: timestamp,
       updatedAt: timestamp
     };
   }
 
-  async listItems(workspaceId: string): Promise<ItemRecord[]> {
+  async listItems(workspaceId: string, visibility: 'active' | 'archived' | 'all' = 'active'): Promise<ItemRecord[]> {
     this.init();
+    const visibilitySql =
+      visibility === 'active'
+        ? ' AND i.archived_at IS NULL'
+        : visibility === 'archived'
+          ? ' AND i.archived_at IS NOT NULL'
+          : '';
     const sql = `
       SELECT
         i.id,
@@ -372,22 +384,24 @@ export class SqliteNoteStore implements NoteStore {
         i.source_type,
         i.source_uri,
         i.metadata_json,
+        i.archived_at,
         i.created_at,
         i.updated_at,
         COALESCE((SELECT group_concat(tag, ',') FROM item_tags it WHERE it.item_id = i.id ORDER BY tag), '') AS tags_csv
       FROM items i
       WHERE i.workspace_id = ${sqlString(workspaceId)}
+      ${visibilitySql}
       ORDER BY i.created_at DESC;
     `;
     return readJsonRows(runSqlite(this.dbPath, sql, true), mapItemRow);
   }
 
-  async findItems(workspaceId: string, query: string): Promise<ItemRecord[]> {
-    return filterByQueryTextAndTagsForItems(await this.listItems(workspaceId), query);
+  async findItems(workspaceId: string, query: string, visibility: 'active' | 'archived' | 'all' = 'active'): Promise<ItemRecord[]> {
+    return filterByQueryTextAndTagsForItems(await this.listItems(workspaceId, visibility), query);
   }
 
   async getItemById(workspaceId: string, idOrPrefix: string): Promise<GetItemByIdResult> {
-    const items = await this.listItems(workspaceId);
+    const items = await this.listItems(workspaceId, 'all');
     const exact = items.find((item) => item.id === idOrPrefix);
     if (exact) return { status: 'found', item: exact };
     const prefixMatches = items.filter((item) => item.id.startsWith(idOrPrefix));
@@ -436,6 +450,54 @@ export class SqliteNoteStore implements NoteStore {
     runSqlite(this.dbPath, statements.join('\n'));
   }
 
+  async moveItem(workspaceId: string, id: string, targetWorkspaceId: string): Promise<ItemRecord> {
+    this.init();
+    const existing = await this.getItemById(workspaceId, id);
+    if (existing.status !== 'found') {
+      throw new Error(`Item not found: ${id}`);
+    }
+    const updatedAt = nowIso();
+    const sql = `
+      UPDATE items
+      SET workspace_id = ${sqlString(targetWorkspaceId)}, updated_at = ${sqlString(updatedAt)}
+      WHERE id = ${sqlString(id)} AND workspace_id = ${sqlString(workspaceId)};
+    `;
+    runSqlite(this.dbPath, sql);
+    return { ...existing.item, updatedAt };
+  }
+
+  async archiveItem(workspaceId: string, id: string): Promise<ItemRecord> {
+    this.init();
+    const existing = await this.getItemById(workspaceId, id);
+    if (existing.status !== 'found') {
+      throw new Error(`Item not found: ${id}`);
+    }
+    const timestamp = nowIso();
+    const sql = `
+      UPDATE items
+      SET archived_at = ${sqlString(timestamp)}, updated_at = ${sqlString(timestamp)}
+      WHERE id = ${sqlString(id)} AND workspace_id = ${sqlString(workspaceId)};
+    `;
+    runSqlite(this.dbPath, sql);
+    return { ...existing.item, archivedAt: timestamp, updatedAt: timestamp };
+  }
+
+  async unarchiveItem(workspaceId: string, id: string): Promise<ItemRecord> {
+    this.init();
+    const existing = await this.getItemById(workspaceId, id);
+    if (existing.status !== 'found') {
+      throw new Error(`Item not found: ${id}`);
+    }
+    const timestamp = nowIso();
+    const sql = `
+      UPDATE items
+      SET archived_at = NULL, updated_at = ${sqlString(timestamp)}
+      WHERE id = ${sqlString(id)} AND workspace_id = ${sqlString(workspaceId)};
+    `;
+    runSqlite(this.dbPath, sql);
+    return { ...existing.item, archivedAt: null, updatedAt: timestamp };
+  }
+
   async listTags(workspaceId: string): Promise<Array<{ tag: string; count: number }>> {
     this.init();
     const sql = `
@@ -444,6 +506,7 @@ export class SqliteNoteStore implements NoteStore {
       JOIN items i ON i.id = it.item_id
       WHERE i.kind = 'note'
         AND i.workspace_id = ${sqlString(workspaceId)}
+        AND i.archived_at IS NULL
       GROUP BY it.tag
       ORDER BY count DESC, tag ASC;
     `;
@@ -525,7 +588,7 @@ export class SqliteNoteStore implements NoteStore {
     const linked = readJsonRows(runSqlite(this.dbPath, linkSql, true), (row: { item_id: string }) => row.item_id);
     if (linked.length === 0) return [];
 
-    const itemNotes = (await this.listItems(workspaceId))
+    const itemNotes = (await this.listItems(workspaceId, 'all'))
       .filter((item) => item.kind === 'note')
       .map<NoteRecord>((item) => ({
         id: item.id,

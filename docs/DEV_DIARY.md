@@ -546,3 +546,41 @@ Agent-facing log of work performed, decisions made, and rationale.
   - `note ws create "Team Ops"` -> `team-ops`
   - `note ws use team-ops`
   - `note "hello team #ops"` and `note ls --json` scoped correctly in active workspace
+
+## 2026-02-26 - Housekeeping: Move + Archive/Unarchive
+
+### Tasks
+
+- Added workspace move command:
+  - `note mv <id|prefix> --to <workspace-slug> [--json]`
+- Added archive lifecycle commands:
+  - `note archive <id|prefix> [--json]`
+  - `note unarchive <id|prefix> [--json]`
+- Added archive visibility controls for browse/search:
+  - `note ls ... --archived|--all`
+  - `note find ... --archived|--all`
+- Added `archived_at` to `items` schema with startup migration for existing DBs.
+- Updated store APIs for visibility-scoped list/find and added `moveItem` / `archiveItem` / `unarchiveItem`.
+- Added integration coverage:
+  - move between workspaces
+  - archive/unarchive visibility behavior
+- Updated README usage documentation.
+
+### Decisions
+
+- Keep archived items addressable by `show/edit/rm` in active workspace; only `ls/find` default to active-only.
+- Avoid bulk-specific CLI commands; use `--json` + `jq` pipelines for bulk maintenance.
+
+### Test Results
+
+- `npm run typecheck --workspace @docwiz/notes-cli` passed
+- `npm run lint --workspace @docwiz/notes-cli` passed
+- `npm run test --workspace @docwiz/notes-cli` passed (32 tests)
+- `npm run check` passed (`dev-check passed`)
+
+### Smoke Validation
+
+- Real CLI housekeeping flow validated with temp DB/config:
+  - `note archive <id>` hides from default `ls` and appears in `ls --archived`
+  - `note unarchive <id>` returns item to active listing
+  - `note mv <id> --to <workspace>` moves item between workspace-scoped listings
