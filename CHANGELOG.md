@@ -33,3 +33,4 @@ This changelog is for human-readable summaries of changes landed on `develop`.
   - `note mv <id|prefix> --to <workspace-slug>`
   - `note archive <id|prefix>` / `note unarchive <id|prefix>`
   - `note ls/find --archived` and `--all` visibility controls
+- Expanded README with a concise `jq` basics cheat sheet and a note-specific pipeline example for JSON workflows.
