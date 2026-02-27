@@ -482,3 +482,24 @@ Agent-facing log of work performed, decisions made, and rationale.
 
 - `npm run check` passed (`dev-check passed`)
 - Includes integration validation for automatic migration from legacy `summary_notes` link rows.
+
+## 2026-02-26 - README: General `jq` Workflows for JSON Output
+
+### Tasks
+
+- Added a general-purpose README section for `--json` + `jq` usage patterns.
+- Included examples for:
+  - filtering by tags
+  - filtering by `sourceUri` fragments
+  - field projection (`id/kind/title`)
+  - grouping and counting by kind/tags
+  - exporting filtered results
+  - safe bulk-delete flow (preview ids, then delete)
+
+### Decisions
+
+- Keep this as a general JSON workflow section rather than a cleanup-only section so users can reuse patterns for review, audit, export, and maintenance tasks.
+
+### Test Results
+
+- `npm run check` passed (`dev-check passed`)
