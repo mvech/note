@@ -107,6 +107,7 @@ Storage model status:
 - `note <text>` creates an item with `kind=note`
 - `note ls/find/show/edit/rm` operate on unified items
 - use `--kind note` for note-only views
+- summary/theme link storage is item-based (`summary_items`, `theme_run_items`) with auto-migration from older link-table names
 
 Kinds are inferred from tags:
 
