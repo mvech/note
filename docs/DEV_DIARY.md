@@ -443,3 +443,19 @@ Agent-facing log of work performed, decisions made, and rationale.
 ### Notes
 
 - Added an explicit `note migrate` rejection path after command removal to prevent accidental note capture (`note migrate ...` would otherwise fall through to default note creation).
+
+## 2026-02-26 - LLM Query Kind Fix (`--kind document`)
+
+### Tasks
+
+- Fixed `note summarize` / `note themes` option parsing so `--kind` accepts item kinds (for example `document`) in addition to note subtypes.
+- Updated LLM selection flow to apply item-level filters for summarize/themes and then map selected items into the LLM input shape.
+- Widened stored `kindFilter` typing for summaries/theme runs to retain item-kind filters in persisted metadata.
+- Added integration coverage for `note summarize --kind document --json` using mocked provider responses.
+- Updated README examples for document summarization.
+
+### Test Results
+
+- `npm run typecheck --workspace @docwiz/notes-cli` passed
+- `npm run lint --workspace @docwiz/notes-cli` passed
+- `npm run test --workspace @docwiz/notes-cli` passed (28 tests)

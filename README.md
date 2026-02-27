@@ -147,6 +147,9 @@ Examples:
 # Summarize recent infra notes with Gemini
 note summarize '#infra' --since 7d --provider gemini --save
 
+# Summarize imported documents
+note summarize --kind document --provider gemini --json
+
 # List saved summaries and inspect one
 note summaries
 note summary <summary-id>
