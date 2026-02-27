@@ -124,6 +124,60 @@ test('ws use without slug can select interactively via injected selector', async
   });
 });
 
+test('show/edit/rm can run without id via injected item selector', async () => {
+  await withTempStore(async () => {
+    const cap = createIo();
+    await runCli(['Interactive', 'candidate', '#ops'], cap.io);
+    const id = /Saved note ([^\s]+)/.exec(cap.out[0] ?? '')?.[1];
+    assert.ok(id);
+
+    const showIo = createIo();
+    const showCode = await runCli(['show'], showIo.io, {
+      selectItemId: async (items) => items[0]?.id ?? null
+    });
+    assert.equal(showCode, 0);
+    assert.match(showIo.out.join('\n'), /Interactive candidate/);
+
+    const editIo = createIo();
+    const editCode = await runCli(['edit'], editIo.io, {
+      selectItemId: async (items) => items[0]?.id ?? null,
+      editTextInEditor: async () => 'Interactive edited #ops #reminder'
+    });
+    assert.equal(editCode, 0);
+    assert.match(editIo.out.join('\n'), /Updated note/);
+
+    const rmIo = createIo();
+    const rmCode = await runCli(['rm', '--yes', '--json'], rmIo.io, {
+      selectItemId: async (items) => items[0]?.id ?? null
+    });
+    assert.equal(rmCode, 0);
+    const removed = JSON.parse(rmIo.out.join('\n')) as { deleted: boolean; id: string };
+    assert.equal(removed.deleted, true);
+    assert.equal(removed.id, id);
+  });
+});
+
+test('mv can run without id and target via injected selectors', async () => {
+  await withTempStore(async () => {
+    await runCli(['ws', 'create', 'Target Workspace'], createIo().io);
+    const cap = createIo();
+    await runCli(['Move', 'this', '#ops'], cap.io);
+    const id = /Saved note ([^\s]+)/.exec(cap.out[0] ?? '')?.[1];
+    assert.ok(id);
+
+    const mvIo = createIo();
+    const mvCode = await runCli(['mv', '--json'], mvIo.io, {
+      selectItemId: async (items) => items[0]?.id ?? null,
+      selectWorkspaceSlug: async (workspaces) => workspaces.find((ws) => ws.slug === 'target-workspace')?.slug ?? null
+    });
+    assert.equal(mvCode, 0);
+    const moved = JSON.parse(mvIo.out.join('\n')) as { moved: boolean; id: string; toWorkspace: string };
+    assert.equal(moved.moved, true);
+    assert.equal(moved.id, id);
+    assert.equal(moved.toWorkspace, 'target-workspace');
+  });
+});
+
 test('mv moves items between workspaces', async () => {
   await withTempStore(async () => {
     await runCli(['ws', 'create', 'Archive'], createIo().io);
@@ -150,6 +204,24 @@ test('mv moves items between workspaces', async () => {
     const items = JSON.parse(archiveLs.out.join('\n')) as Array<{ id: string }>;
     assert.equal(items.length, 1);
     assert.equal(items[0]?.id, id);
+  });
+});
+
+test('mv with explicit invalid --to fails fast without interactive workspace selection', async () => {
+  await withTempStore(async () => {
+    const cap = createIo();
+    await runCli(['Move', 'me', '#ops'], cap.io);
+    const id = /Saved note ([^\s]+)/.exec(cap.out[0] ?? '')?.[1];
+    assert.ok(id);
+
+    const mvIo = createIo();
+    const mvCode = await runCli(['mv', id!, '--to', 'does-not-exist'], mvIo.io, {
+      selectWorkspaceSlug: async () => {
+        throw new Error('selectWorkspaceSlug should not be called when --to is provided');
+      }
+    });
+    assert.equal(mvCode, 1);
+    assert.match(mvIo.err.join('\n'), /Workspace not found: does-not-exist/);
   });
 });
 

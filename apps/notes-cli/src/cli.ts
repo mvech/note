@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import readline from 'node:readline/promises';
+import { select } from '@inquirer/prompts';
 import { buildThemesPrompt } from './llm/prompt.js';
 import { createLlmClient } from './llm/index.js';
 import type { PromptPreset } from './llm/types.js';
@@ -21,6 +22,7 @@ type CliDeps = {
   confirm: (prompt: string) => Promise<boolean>;
   editTextInEditor: (initialText: string) => Promise<string>;
   selectWorkspaceSlug: (workspaces: Array<{ slug: string; name: string }>) => Promise<string | null>;
+  selectItemId: (items: ItemRecord[], message: string) => Promise<string | null>;
 };
 
 type OutputMode = { json: boolean; long: boolean };
@@ -81,17 +83,27 @@ const defaultCliDeps: CliDeps = {
   async selectWorkspaceSlug(workspaces: Array<{ slug: string; name: string }>) {
     if (!process.stdin.isTTY) return null;
     if (workspaces.length === 0) return null;
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
     try {
-      console.log('Select workspace:');
-      workspaces.forEach((ws, index) => console.log(`  ${index + 1}. ${ws.slug} | ${ws.name}`));
-      const answer = (await rl.question('Enter number (or blank to cancel): ')).trim();
-      if (!answer) return null;
-      const selected = Number.parseInt(answer, 10);
-      if (!Number.isFinite(selected) || selected < 1 || selected > workspaces.length) return null;
-      return workspaces[selected - 1]!.slug;
-    } finally {
-      rl.close();
+      return await select({
+        message: 'Select workspace',
+        choices: workspaces.map((ws) => ({ name: `${ws.slug} | ${ws.name}`, value: ws.slug })),
+        pageSize: 12
+      });
+    } catch {
+      return null;
+    }
+  },
+  async selectItemId(items: ItemRecord[], message: string) {
+    if (!process.stdin.isTTY) return null;
+    if (items.length === 0) return null;
+    try {
+      return await select({
+        message,
+        choices: items.map((item) => ({ name: formatItemLine(item), value: item.id })),
+        pageSize: 12
+      });
+    } catch {
+      return null;
     }
   }
 };
@@ -443,10 +455,10 @@ function usage() {
     '  note ws <ls|create|use|current> ...',
     '  note ls [limit] [filters...] [--since Nd] [--kind K] [--archived|--all] [--long|--json]',
     '  note find <query> [--since Nd] [--kind K] [--archived|--all] [--long|--json]',
-    '  note show <id|prefix> [--json]',
-    '  note mv <id|prefix> --to <workspace-slug> [--json]',
-    '  note archive <id|prefix> [--json]',
-    '  note unarchive <id|prefix> [--json]',
+    '  note show [id|prefix] [--kind K] [--archived|--all] [--json]',
+    '  note mv [id|prefix] [--to <workspace-slug>] [--json]',
+    '  note archive [id|prefix] [--json]',
+    '  note unarchive [id|prefix] [--json]',
     '  note import md <file|dir> [--json]',
     '  note edit <id|prefix>',
     '  note rm <id|prefix> [--yes] [--json]',
@@ -467,7 +479,8 @@ function usage() {
     '  note ws create Team Architecture',
     '  note ws use [workspace-slug]',
     '  note ws current',
-    '  note mv abc123 --to default',
+    '  note mv --to default',
+    '  note show',
     '  note archive abc123',
     '  note ls --archived --json',
     '  note import md ./docs',
@@ -556,7 +569,9 @@ export async function runCli(
       return 0;
     }
     if (sub === 'use') {
-      const providedSlug = rest[1]?.trim().toLowerCase();
+      const providedArgs = rest.slice(1).filter((token) => token !== '--json');
+      if (providedArgs.length > 1) return io.err('Usage: note ws use [<slug>] [--json]'), 1;
+      const providedSlug = providedArgs[0]?.trim().toLowerCase();
       let selectedSlug: string | null = providedSlug ?? null;
       if (!selectedSlug) {
         const workspaces = await store.listWorkspaces();
@@ -615,12 +630,24 @@ export async function runCli(
   if (first === 'show') {
     const parsed = parseItemListOptions(rest);
     if ('error' in parsed) return io.err(parsed.error ?? 'Invalid options'), 1;
-    const id = parsed.remaining[0]?.trim();
-    if (!id) return io.err('Missing item id.'), io.err('Usage: note show <id|prefix>'), 1;
-    const result = await store.getItemById(workspaceId, id);
-    if (result.status === 'not_found') return io.err(`Item not found: ${id}`), 1;
+    if (parsed.remaining.length > 1) return io.err('Usage: note show [id|prefix] [--kind K] [--archived|--all] [--json]'), 1;
+    const requestedId = parsed.remaining[0]?.trim();
+    let selectedId: string | undefined = requestedId;
+    if (!selectedId) {
+      const candidates = applyItemFilters(await store.listItems(workspaceId, parsed.visibility), {
+        sinceMs: parsed.sinceMs,
+        kind: parsed.kind
+      });
+      selectedId = await runtimeDeps.selectItemId(candidates, 'Select item to show') ?? undefined;
+      if (!selectedId) {
+        io.err('Item selection cancelled.');
+        return 1;
+      }
+    }
+    const result = await store.getItemById(workspaceId, selectedId);
+    if (result.status === 'not_found') return io.err(`Item not found: ${selectedId}`), 1;
     if (result.status === 'ambiguous') {
-      io.err(`Ambiguous item id prefix: ${id}`);
+      io.err(`Ambiguous item id prefix: ${selectedId}`);
       result.matches.forEach((match) => io.err(`  ${formatItemLine(match)}`));
       return 1;
     }
@@ -655,17 +682,35 @@ export async function runCli(
       }
       positional.push(token);
     }
-    const id = positional[0]?.trim();
-    if (!id || positional.length > 1 || !targetSlug) return io.err('Usage: note mv <id|prefix> --to <workspace-slug> [--json]'), 1;
+    if (positional.length > 1) return io.err('Usage: note mv [id|prefix] [--to <workspace-slug>] [--json]'), 1;
+    const requestedId = positional[0]?.trim();
+    let selectedId: string | undefined = requestedId;
+    if (!selectedId) {
+      const candidates = await store.listItems(workspaceId, 'active');
+      selectedId = await runtimeDeps.selectItemId(candidates, 'Select item to move') ?? undefined;
+      if (!selectedId) {
+        io.err('Item selection cancelled.');
+        return 1;
+      }
+    }
 
-    const targetWorkspace = await store.getWorkspaceBySlug(targetSlug);
-    if (!targetWorkspace) return io.err(`Workspace not found: ${targetSlug}`), 1;
+    let targetWorkspace: Awaited<ReturnType<typeof store.getWorkspaceBySlug>> | null = null;
+    if (targetSlug) {
+      targetWorkspace = await store.getWorkspaceBySlug(targetSlug);
+      if (!targetWorkspace) return io.err(`Workspace not found: ${targetSlug}`), 1;
+    } else {
+      const workspaces = (await store.listWorkspaces()).filter((ws) => ws.id !== workspaceId);
+      const selectedWorkspaceSlug = await runtimeDeps.selectWorkspaceSlug(workspaces);
+      if (!selectedWorkspaceSlug) return io.err('Workspace selection cancelled.'), 1;
+      targetWorkspace = await store.getWorkspaceBySlug(selectedWorkspaceSlug);
+      if (!targetWorkspace) return io.err('Workspace not found: (selection)'), 1;
+    }
     if (targetWorkspace.id === workspaceId) return io.err(`Item is already in workspace: ${targetWorkspace.slug}`), 1;
 
-    const result = await store.getItemById(workspaceId, id);
-    if (result.status === 'not_found') return io.err(`Item not found: ${id}`), 1;
+    const result = await store.getItemById(workspaceId, selectedId);
+    if (result.status === 'not_found') return io.err(`Item not found: ${selectedId}`), 1;
     if (result.status === 'ambiguous') {
-      io.err(`Ambiguous item id prefix: ${id}`);
+      io.err(`Ambiguous item id prefix: ${selectedId}`);
       result.matches.forEach((match) => io.err(`  ${formatItemLine(match)}`));
       return 1;
     }
@@ -689,16 +734,28 @@ export async function runCli(
       }
       positional.push(token);
     }
-    const id = positional[0]?.trim();
-    if (!id || positional.length > 1) {
+    if (positional.length > 1) {
       io.err(first === 'archive' ? 'Usage: note archive <id|prefix> [--json]' : 'Usage: note unarchive <id|prefix> [--json]');
       return 1;
     }
+    const requestedId = positional[0]?.trim();
+    let selectedId: string | undefined = requestedId;
+    if (!selectedId) {
+      const visibility = first === 'archive' ? 'active' : 'archived';
+      const candidates = await store.listItems(workspaceId, visibility);
+      selectedId =
+        (await runtimeDeps.selectItemId(candidates, first === 'archive' ? 'Select item to archive' : 'Select item to unarchive')) ??
+        undefined;
+      if (!selectedId) {
+        io.err('Item selection cancelled.');
+        return 1;
+      }
+    }
 
-    const result = await store.getItemById(workspaceId, id);
-    if (result.status === 'not_found') return io.err(`Item not found: ${id}`), 1;
+    const result = await store.getItemById(workspaceId, selectedId);
+    if (result.status === 'not_found') return io.err(`Item not found: ${selectedId}`), 1;
     if (result.status === 'ambiguous') {
-      io.err(`Ambiguous item id prefix: ${id}`);
+      io.err(`Ambiguous item id prefix: ${selectedId}`);
       result.matches.forEach((match) => io.err(`  ${formatItemLine(match)}`));
       return 1;
     }
@@ -811,13 +868,21 @@ export async function runCli(
   }
 
   if (first === 'edit') {
-    const id = rest[0]?.trim();
-    if (!id) return io.err('Missing item id.'), io.err('Usage: note edit <id|prefix>'), 1;
-    if (rest.length > 1) return io.err('Usage: note edit <id|prefix>'), 1;
-    const result = await store.getItemById(workspaceId, id);
-    if (result.status === 'not_found') return io.err(`Item not found: ${id}`), 1;
+    if (rest.length > 1) return io.err('Usage: note edit [id|prefix]'), 1;
+    const requestedId = rest[0]?.trim();
+    let selectedId: string | undefined = requestedId;
+    if (!selectedId) {
+      const candidates = await store.listItems(workspaceId, 'active');
+      selectedId = await runtimeDeps.selectItemId(candidates, 'Select item to edit') ?? undefined;
+      if (!selectedId) {
+        io.err('Item selection cancelled.');
+        return 1;
+      }
+    }
+    const result = await store.getItemById(workspaceId, selectedId);
+    if (result.status === 'not_found') return io.err(`Item not found: ${selectedId}`), 1;
     if (result.status === 'ambiguous') {
-      io.err(`Ambiguous item id prefix: ${id}`);
+      io.err(`Ambiguous item id prefix: ${selectedId}`);
       result.matches.forEach((match) => io.err(`  ${formatItemLine(match)}`));
       return 1;
     }
@@ -870,13 +935,22 @@ export async function runCli(
       }
       positional.push(token);
     }
-    const id = positional[0]?.trim();
-    if (!id || positional.length > 1) return io.err('Usage: note rm <id|prefix> [--yes] [--json]'), 1;
+    if (positional.length > 1) return io.err('Usage: note rm [id|prefix] [--yes] [--json]'), 1;
+    const requestedId = positional[0]?.trim();
+    let selectedId: string | undefined = requestedId;
+    if (!selectedId) {
+      const candidates = await store.listItems(workspaceId, 'active');
+      selectedId = await runtimeDeps.selectItemId(candidates, 'Select item to delete') ?? undefined;
+      if (!selectedId) {
+        io.err('Item selection cancelled.');
+        return 1;
+      }
+    }
 
-    const result = await store.getItemById(workspaceId, id);
-    if (result.status === 'not_found') return io.err(`Item not found: ${id}`), 1;
+    const result = await store.getItemById(workspaceId, selectedId);
+    if (result.status === 'not_found') return io.err(`Item not found: ${selectedId}`), 1;
     if (result.status === 'ambiguous') {
-      io.err(`Ambiguous item id prefix: ${id}`);
+      io.err(`Ambiguous item id prefix: ${selectedId}`);
       result.matches.forEach((match) => io.err(`  ${formatItemLine(match)}`));
       return 1;
     }

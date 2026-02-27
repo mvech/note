@@ -631,3 +631,67 @@ Agent-facing log of work performed, decisions made, and rationale.
 - `npm run lint --workspace @docwiz/notes-cli` passed
 - `npm run test --workspace @docwiz/notes-cli` passed (33 tests)
 - `npm run check` passed (`dev-check passed`)
+
+## 2026-02-27 - Arrow-Key Interactive Selection for Item Commands
+
+### Tasks
+
+- Upgraded interactive selection UX to arrow-key selectors using `@inquirer/prompts`.
+- Extended interactive selection beyond workspaces to item commands:
+  - `note show` (no id)
+  - `note edit` (no id)
+  - `note rm` (no id)
+  - `note mv` (no id and/or no `--to`)
+  - `note archive` / `note unarchive` (no id)
+- Updated CLI usage/help text to reflect optional id arguments and interactive flows.
+- Added integration tests with dependency injection for non-TTY-safe coverage of selector flows.
+- Updated README examples for interactive command usage.
+
+### Decisions
+
+- Standardize on one selector framework (`@inquirer/prompts`) for all interactive picks, rather than maintaining separate prompt patterns.
+- Keep non-interactive behavior explicit: selection cancellation returns a clear error and does not execute the command.
+- Preserve direct-id workflows unchanged; interactive mode activates only when the id/slug argument is omitted.
+
+### Test Results
+
+- `npm run typecheck --workspace @docwiz/notes-cli` passed
+- `npm run lint --workspace @docwiz/notes-cli` passed
+- `npm run test --workspace @docwiz/notes-cli` passed (35 tests)
+- `npm run check` passed (`dev-check passed`)
+
+## 2026-02-27 - Fix Global `note` Launcher Module Resolution
+
+### Tasks
+
+- Fixed `apps/notes-cli/bin/note.mjs` so the launcher resolves `tsx` from the CLI package context using `createRequire(import.meta.url)`.
+- Reproduced the reported failure from another project directory (`/Users/martin/dev/vestir/v2a`) and verified the `ERR_MODULE_NOT_FOUND: tsx` issue is gone.
+- Clarified README storage note that default DB path is relative to the current working directory.
+
+### Decisions
+
+- Keep the no-build launcher workflow (`--import tsx`) for fast development iteration.
+- Make resolution deterministic from the bin module location to avoid dependence on the caller's cwd/node_modules.
+
+### Test Results
+
+- `npm run test --workspace @docwiz/notes-cli` passed (35 tests)
+- Manual smoke from external cwd:
+  - before fix: failed with `Cannot find package 'tsx'`
+  - after fix: launcher starts; in agent sandbox then fails on write permission (`EPERM`) due sandbox limits, not module resolution.
+
+## 2026-02-27 - Fail Fast for Invalid `note mv --to` Target
+
+### Tasks
+
+- Updated `note mv` so an explicitly provided `--to <workspace-slug>` fails immediately with `Workspace not found: <slug>` when the slug does not exist.
+- Limited interactive workspace selection to the case where `--to` is omitted.
+- Added an integration test that verifies no interactive fallback occurs for invalid explicit `--to`.
+
+### Decisions
+
+- Preserve explicit-argument semantics over interactive recovery: invalid user-provided targets should not trigger alternate selection flows.
+
+### Test Results
+
+- `npm run test --workspace @docwiz/notes-cli` passed (36 tests)
