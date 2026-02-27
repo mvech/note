@@ -9,7 +9,7 @@ import { createLlmClient } from './llm/index.js';
 import type { PromptPreset } from './llm/types.js';
 import { extractTags, inferKindFromTags, parseCaptureInput } from './parser.js';
 import { createNoteStore } from './store.js';
-import type { ItemKind, ItemRecord, NoteKind, NoteRecord, SummaryRecord, ThemeItem } from './types.js';
+import type { ItemKind, ItemRecord, NoteKind, NoteRecord, QueryKind, SummaryRecord, ThemeItem } from './types.js';
 
 type CliIo = {
   out: (line: string) => void;
@@ -26,7 +26,7 @@ type OutputMode = { json: boolean; long: boolean };
 type CommonOptions = {
   sinceMs: number | null;
   sinceRaw: string | null;
-  kind: NoteKind | null;
+  kind: QueryKind | null;
   output: OutputMode;
   provider?: 'ollama' | 'openai' | 'gemini';
   model?: string;
@@ -183,10 +183,6 @@ function itemToNoteRecord(item: ItemRecord): NoteRecord {
   };
 }
 
-function isNoteItem(item: ItemRecord): item is ItemRecord & { kind: 'note' } {
-  return item.kind === 'note';
-}
-
 function parseSinceDuration(input: string): number | null {
   const match = /^(\d+)([smhdw])$/.exec(input.trim().toLowerCase());
   if (!match) return null;
@@ -198,7 +194,7 @@ function parseSinceDuration(input: string): number | null {
 function parseCommonOptions(args: string[]) {
   let sinceMs: number | null = null;
   let sinceRaw: string | null = null;
-  let kind: NoteKind | null = null;
+  let kind: QueryKind | null = null;
   let json = false;
   let long = false;
   let provider: CommonOptions['provider'];
@@ -233,9 +229,11 @@ function parseCommonOptions(args: string[]) {
       continue;
     }
     if (token === '--kind') {
-      const value = args[index + 1] as NoteKind | undefined;
+      const value = args[index + 1] as QueryKind | undefined;
       if (!value) return { error: 'Missing value for --kind' } as const;
-      if (!['note', 'task', 'reminder', 'question'].includes(value)) return { error: `Invalid --kind value: ${value}` } as const;
+      if (!['note', 'web_clip', 'email', 'llm_output', 'document', 'decision', 'task', 'reminder', 'question'].includes(value)) {
+        return { error: `Invalid --kind value: ${value}` } as const;
+      }
       kind = value;
       index += 1;
       continue;
@@ -320,16 +318,6 @@ function parseItemListOptions(args: string[]) {
 
   if (json && long) return { error: 'Use either --json or --long, not both' } as const;
   return { sinceMs, sinceRaw, kind, output: { json, long }, remaining } satisfies ItemListOptions;
-}
-
-function applyFilters(notes: NoteRecord[], options: { sinceMs: number | null; kind: NoteKind | null }) {
-  let filtered = notes;
-  if (options.sinceMs !== null) {
-    const threshold = Date.now() - options.sinceMs;
-    filtered = filtered.filter((note) => new Date(note.createdAt).getTime() >= threshold);
-  }
-  if (options.kind) filtered = filtered.filter((note) => note.kind === options.kind);
-  return filtered;
 }
 
 function applyItemFilters(items: ItemRecord[], options: { sinceMs: number | null; kind: ItemKind | NoteKind | null }) {
@@ -455,9 +443,25 @@ async function selectNotesForQuery(store: ReturnType<typeof createNoteStore>, op
   const limit = hasLeadingLimit ? Number.parseInt(opts.remaining[0]!, 10) : 20;
   const queryTokens = hasLeadingLimit ? opts.remaining.slice(1) : opts.remaining;
   const queryText = queryTokens.join(' ').trim();
-  const sourceItems = (queryText ? await store.findItems(queryText) : await store.listItems()).filter(isNoteItem);
-  const sourceNotes = sourceItems.map(itemToNoteRecord);
-  const notes = applyFilters(sourceNotes, { sinceMs: opts.sinceMs, kind: opts.kind }).slice(
+  const sourceItems = queryText ? await store.findItems(queryText) : await store.listItems();
+  const filteredItems = applyItemFilters(sourceItems, {
+    sinceMs: opts.sinceMs,
+    kind: opts.kind ?? 'note'
+  });
+  const notes = filteredItems
+    .map((item): NoteRecord =>
+      item.kind === 'note'
+        ? itemToNoteRecord(item)
+        : {
+            id: item.id,
+            rawText: item.content,
+            tags: item.tags,
+            kind: 'note',
+            createdAt: item.createdAt,
+            updatedAt: item.updatedAt
+          }
+    )
+    .slice(
     0,
     Number.isFinite(limit) && limit > 0 ? limit : 20
   );

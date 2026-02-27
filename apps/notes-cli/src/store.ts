@@ -8,6 +8,7 @@ import type {
   ItemRecord,
   NoteKind,
   NoteRecord,
+  QueryKind,
   NoteStore,
   SummaryRecord,
   ThemeItem,
@@ -78,7 +79,7 @@ function mapSummaryRow(row: Record<string, unknown>): SummaryRecord {
     model: String(row.model),
     queryText: row.query_text == null ? null : String(row.query_text),
     sinceWindow: row.since_window == null ? null : String(row.since_window),
-    kindFilter: row.kind_filter == null ? null : (String(row.kind_filter) as NoteKind),
+    kindFilter: row.kind_filter == null ? null : (String(row.kind_filter) as QueryKind),
     preset: row.preset == null ? null : String(row.preset),
     noteCount: Number(row.note_count),
     summaryText: String(row.summary_text)
@@ -116,7 +117,7 @@ function mapThemeRunRow(row: Record<string, unknown>): ThemeRunRecord {
     model: String(row.model),
     queryText: row.query_text == null ? null : String(row.query_text),
     sinceWindow: row.since_window == null ? null : String(row.since_window),
-    kindFilter: row.kind_filter == null ? null : (String(row.kind_filter) as NoteKind),
+    kindFilter: row.kind_filter == null ? null : (String(row.kind_filter) as QueryKind),
     noteCount: Number(row.note_count),
     themesJson,
     rawOutput: String(row.raw_output)
@@ -337,7 +338,7 @@ export class SqliteNoteStore implements NoteStore {
     model: string;
     queryText: string | null;
     sinceWindow: string | null;
-    kindFilter: NoteKind | null;
+    kindFilter: QueryKind | null;
     preset: string | null;
     noteIds: string[];
     summaryText: string;
@@ -426,7 +427,7 @@ export class SqliteNoteStore implements NoteStore {
     model: string;
     queryText: string | null;
     sinceWindow: string | null;
-    kindFilter: NoteKind | null;
+    kindFilter: QueryKind | null;
     noteIds: string[];
     themesJson: ThemeItem[];
     rawOutput: string;

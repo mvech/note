@@ -176,6 +176,46 @@ test('summarize uses mocked ollama provider and supports --json output', async (
   });
 });
 
+test('summarize accepts item kinds such as document via --kind', async () => {
+  await withTempStore(async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'docwiz-summarize-doc-kind-'));
+    const filePath = path.join(dir, 'infra.md');
+    await fs.writeFile(filePath, '# Infra\n\nArchitecture review notes for aws networking #infra\n', 'utf8');
+
+    await runCli(['import', 'md', filePath], createIo().io);
+
+    const originalFetch = globalThis.fetch;
+    let requestBody = '';
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      requestBody = String(init?.body ?? '');
+      return new Response(JSON.stringify({ response: 'Document summary output' }), { status: 200 });
+    }) as typeof fetch;
+
+    const prevProvider = process.env.DOCWIZ_LLM_PROVIDER;
+    const prevModel = process.env.DOCWIZ_OLLAMA_MODEL;
+
+    try {
+      process.env.DOCWIZ_LLM_PROVIDER = 'ollama';
+      process.env.DOCWIZ_OLLAMA_MODEL = 'test-model';
+
+      const io = createIo();
+      const code = await runCli(['summarize', '#infra', '--kind', 'document', '--json'], io.io);
+      assert.equal(code, 0);
+      const parsed = JSON.parse(io.out.join('\n')) as { noteCount: number; summary: string };
+      assert.equal(parsed.noteCount, 1);
+      assert.equal(parsed.summary, 'Document summary output');
+      assert.match(requestBody, /Architecture review notes/);
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (prevProvider === undefined) delete process.env.DOCWIZ_LLM_PROVIDER;
+      else process.env.DOCWIZ_LLM_PROVIDER = prevProvider;
+      if (prevModel === undefined) delete process.env.DOCWIZ_OLLAMA_MODEL;
+      else process.env.DOCWIZ_OLLAMA_MODEL = prevModel;
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 test('summarize --save persists summary and supports summaries/summary retrieval', async () => {
   await withTempStore(async () => {
     await runCli(['Remember', 'AWS', 'invoice', '#infra', '#reminder'], createIo().io);

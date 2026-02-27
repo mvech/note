@@ -1,5 +1,6 @@
 export type NoteKind = 'note' | 'task' | 'reminder' | 'question';
 export type ItemKind = 'note' | 'web_clip' | 'email' | 'llm_output' | 'document' | 'decision';
+export type QueryKind = NoteKind | ItemKind;
 
 export type NoteRecord = {
   id: string;
@@ -35,7 +36,7 @@ export type SummaryRecord = {
   model: string;
   queryText: string | null;
   sinceWindow: string | null;
-  kindFilter: NoteKind | null;
+  kindFilter: QueryKind | null;
   preset: string | null;
   noteCount: number;
   summaryText: string;
@@ -59,7 +60,7 @@ export type ThemeRunRecord = {
   model: string;
   queryText: string | null;
   sinceWindow: string | null;
-  kindFilter: NoteKind | null;
+  kindFilter: QueryKind | null;
   noteCount: number;
   themesJson: ThemeItem[];
   rawOutput: string;
@@ -86,7 +87,7 @@ export interface NoteStore {
     model: string;
     queryText: string | null;
     sinceWindow: string | null;
-    kindFilter: NoteKind | null;
+    kindFilter: QueryKind | null;
     preset: string | null;
     noteIds: string[];
     summaryText: string;
@@ -98,7 +99,7 @@ export interface NoteStore {
     model: string;
     queryText: string | null;
     sinceWindow: string | null;
-    kindFilter: NoteKind | null;
+    kindFilter: QueryKind | null;
     noteIds: string[];
     themesJson: ThemeItem[];
     rawOutput: string;

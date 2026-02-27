@@ -21,3 +21,4 @@ This changelog is for human-readable summaries of changes landed on `develop`.
 - Unified the CLI command UX by removing the `note items ...` namespace; browsing and retrieval now use `note ls/find/show` with `--kind` filters for non-note content.
 - Extended `note edit` and `note rm` to work consistently across all item types (notes and imported documents).
 - Removed legacy `notes` table migration compatibility (`note migrate notes-to-items`) and old note-table code paths now that active data is fully item-backed.
+- Fixed LLM filtering UX so `note summarize`/`note themes` now accept item kinds (for example `--kind document`) instead of only note sub-kinds.
