@@ -96,6 +96,32 @@ note find #architecture decision --kind document
 note show <item-id-or-prefix>
 ```
 
+JSON + `jq` workflows:
+
+```bash
+# Inspect all document items (increase limit as needed)
+note ls 500 --kind document --json | jq
+
+# Filter by tags and output selected fields
+note ls 500 --json | jq -r '.[] | select(.tags | index("infra")) | "\(.id)\t\(.kind)\t\(.title // "-")"'
+
+# Find imported files from a path fragment
+note ls 500 --kind document --json | jq '.[] | select(.sourceUri | contains("CTO Onboarding Workspace"))'
+
+# Count items by kind
+note ls 500 --json | jq -r 'group_by(.kind)[] | "\(. [0].kind)\t\(.|length)"'
+
+# Count top tags across returned items
+note ls 500 --json | jq -r '[.[].tags[]] | group_by(.) | map({tag: .[0], count: length}) | sort_by(-.count) | .[] | "\(.tag)\t\(.count)"'
+
+# Export matching items to a file for offline review
+note find '#infra' --kind document --json > infra-docs.json
+
+# Bulk-delete a filtered set (preview ids first, then run delete)
+note ls 500 --kind document --json | jq -r '.[] | select(.sourceUri | contains("...")) | .id'
+note ls 500 --kind document --json | jq -r '.[] | select(.sourceUri | contains("...")) | .id' | xargs -n1 note rm --yes
+```
+
 `note import md` dedupes by `sourceUri + file hash`:
 
 - re-importing unchanged markdown files is skipped
