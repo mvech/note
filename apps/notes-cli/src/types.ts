@@ -10,6 +10,8 @@ export type WorkspaceRecord = {
   updatedAt: string;
 };
 
+export type ItemVisibility = 'active' | 'archived' | 'all';
+
 export type NoteRecord = {
   id: string;
   rawText: string;
@@ -27,6 +29,7 @@ export type ItemRecord = {
   sourceType: string;
   sourceUri: string | null;
   metadataJson: string | null;
+  archivedAt: string | null;
   tags: string[];
   createdAt: string;
   updatedAt: string;
@@ -88,8 +91,8 @@ export interface NoteStore {
     metadataJson: string | null;
     tags: string[];
   }): Promise<ItemRecord>;
-  listItems(workspaceId: string): Promise<ItemRecord[]>;
-  findItems(workspaceId: string, query: string): Promise<ItemRecord[]>;
+  listItems(workspaceId: string, visibility?: ItemVisibility): Promise<ItemRecord[]>;
+  findItems(workspaceId: string, query: string, visibility?: ItemVisibility): Promise<ItemRecord[]>;
   getItemById(workspaceId: string, idOrPrefix: string): Promise<GetItemByIdResult>;
   updateItem(
     workspaceId: string,
@@ -97,6 +100,9 @@ export interface NoteStore {
     input: { title: string | null; content: string; metadataJson: string | null; tags: string[] }
   ): Promise<ItemRecord>;
   deleteItem(workspaceId: string, id: string): Promise<void>;
+  moveItem(workspaceId: string, id: string, targetWorkspaceId: string): Promise<ItemRecord>;
+  archiveItem(workspaceId: string, id: string): Promise<ItemRecord>;
+  unarchiveItem(workspaceId: string, id: string): Promise<ItemRecord>;
   listTags(workspaceId: string): Promise<Array<{ tag: string; count: number }>>;
   saveSummary(input: {
     workspaceId: string;
