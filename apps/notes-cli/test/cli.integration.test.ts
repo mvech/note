@@ -23,14 +23,19 @@ function createIo() {
 async function withTempStore(fn: (storePath: string) => Promise<void>) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'docwiz-note-cli-'));
   const storePath = path.join(dir, 'notes.sqlite');
+  const configPath = path.join(dir, 'config.json');
   const prevPath = process.env.DOCWIZ_NOTE_STORE_PATH;
+  const prevConfigPath = process.env.DOCWIZ_NOTE_CONFIG_PATH;
   delete process.env.DOCWIZ_NOTE_STORE_BACKEND;
   process.env.DOCWIZ_NOTE_STORE_PATH = storePath;
+  process.env.DOCWIZ_NOTE_CONFIG_PATH = configPath;
   try {
     await fn(storePath);
   } finally {
     if (prevPath === undefined) delete process.env.DOCWIZ_NOTE_STORE_PATH;
     else process.env.DOCWIZ_NOTE_STORE_PATH = prevPath;
+    if (prevConfigPath === undefined) delete process.env.DOCWIZ_NOTE_CONFIG_PATH;
+    else process.env.DOCWIZ_NOTE_CONFIG_PATH = prevConfigPath;
     delete process.env.DOCWIZ_NOTE_STORE_BACKEND;
     await fs.rm(dir, { recursive: true, force: true });
   }
@@ -50,6 +55,50 @@ test('capture and list notes', async () => {
     assert.equal(second.out.length, 1);
     assert.match(second.out[0], /AWS/);
     assert.match(second.out[0], /\[reminder\]/);
+  });
+});
+
+test('workspace commands create/use/current and isolate item listings', async () => {
+  await withTempStore(async () => {
+    const currentDefault = createIo();
+    const currentDefaultCode = await runCli(['ws', 'current', '--json'], currentDefault.io);
+    assert.equal(currentDefaultCode, 0);
+    const currentDefaultParsed = JSON.parse(currentDefault.out.join('\n')) as { active: string };
+    assert.equal(currentDefaultParsed.active, 'default');
+
+    await runCli(['Note', 'in', 'default', '#d'], createIo().io);
+
+    const createWs = createIo();
+    const createCode = await runCli(['ws', 'create', 'Team Architecture', '--json'], createWs.io);
+    assert.equal(createCode, 0);
+    const created = JSON.parse(createWs.out.join('\n')) as { slug: string };
+    assert.equal(created.slug, 'team-architecture');
+
+    const useWs = createIo();
+    const useCode = await runCli(['ws', 'use', 'team-architecture'], useWs.io);
+    assert.equal(useCode, 0);
+
+    const emptyLs = createIo();
+    const emptyLsCode = await runCli(['ls', '--json'], emptyLs.io);
+    assert.equal(emptyLsCode, 0);
+    assert.deepEqual(JSON.parse(emptyLs.out.join('\n')), []);
+
+    await runCli(['Note', 'in', 'team', '#t'], createIo().io);
+
+    const teamLs = createIo();
+    const teamLsCode = await runCli(['ls', '--json'], teamLs.io);
+    assert.equal(teamLsCode, 0);
+    const teamItems = JSON.parse(teamLs.out.join('\n')) as Array<{ content: string }>;
+    assert.equal(teamItems.length, 1);
+    assert.match(teamItems[0]?.content ?? '', /Note in team/);
+
+    await runCli(['ws', 'use', 'default'], createIo().io);
+    const defaultLs = createIo();
+    const defaultLsCode = await runCli(['ls', '--json'], defaultLs.io);
+    assert.equal(defaultLsCode, 0);
+    const defaultItems = JSON.parse(defaultLs.out.join('\n')) as Array<{ content: string }>;
+    assert.equal(defaultItems.length, 1);
+    assert.match(defaultItems[0]?.content ?? '', /Note in default/);
   });
 });
 
