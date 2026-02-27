@@ -102,6 +102,28 @@ test('workspace commands create/use/current and isolate item listings', async ()
   });
 });
 
+test('ws use without slug can select interactively via injected selector', async () => {
+  await withTempStore(async () => {
+    await runCli(['ws', 'create', 'Product Team'], createIo().io);
+
+    const io = createIo();
+    const code = await runCli(['ws', 'use'], io.io, {
+      selectWorkspaceSlug: async (workspaces) => {
+        const picked = workspaces.find((ws) => ws.slug === 'product-team');
+        return picked?.slug ?? null;
+      }
+    });
+    assert.equal(code, 0);
+    assert.match(io.out.join('\n'), /Active workspace: product-team/);
+
+    const currentIo = createIo();
+    const currentCode = await runCli(['ws', 'current', '--json'], currentIo.io);
+    assert.equal(currentCode, 0);
+    const current = JSON.parse(currentIo.out.join('\n')) as { active: string };
+    assert.equal(current.active, 'product-team');
+  });
+});
+
 test('mv moves items between workspaces', async () => {
   await withTempStore(async () => {
     await runCli(['ws', 'create', 'Archive'], createIo().io);

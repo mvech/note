@@ -20,6 +20,7 @@ type CliIo = {
 type CliDeps = {
   confirm: (prompt: string) => Promise<boolean>;
   editTextInEditor: (initialText: string) => Promise<string>;
+  selectWorkspaceSlug: (workspaces: Array<{ slug: string; name: string }>) => Promise<string | null>;
 };
 
 type OutputMode = { json: boolean; long: boolean };
@@ -75,6 +76,22 @@ const defaultCliDeps: CliDeps = {
       } catch {
         // best effort cleanup
       }
+    }
+  },
+  async selectWorkspaceSlug(workspaces: Array<{ slug: string; name: string }>) {
+    if (!process.stdin.isTTY) return null;
+    if (workspaces.length === 0) return null;
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      console.log('Select workspace:');
+      workspaces.forEach((ws, index) => console.log(`  ${index + 1}. ${ws.slug} | ${ws.name}`));
+      const answer = (await rl.question('Enter number (or blank to cancel): ')).trim();
+      if (!answer) return null;
+      const selected = Number.parseInt(answer, 10);
+      if (!Number.isFinite(selected) || selected < 1 || selected > workspaces.length) return null;
+      return workspaces[selected - 1]!.slug;
+    } finally {
+      rl.close();
     }
   }
 };
@@ -448,7 +465,7 @@ function usage() {
     '  note llm doctor --provider gemini --json',
     '  note ws ls',
     '  note ws create Team Architecture',
-    '  note ws use team-architecture',
+    '  note ws use [workspace-slug]',
     '  note ws current',
     '  note mv abc123 --to default',
     '  note archive abc123',
@@ -539,10 +556,15 @@ export async function runCli(
       return 0;
     }
     if (sub === 'use') {
-      const slug = rest[1]?.trim().toLowerCase();
-      if (!slug) return io.err('Usage: note ws use <slug> [--json]'), 1;
-      const workspace = await store.getWorkspaceBySlug(slug);
-      if (!workspace) return io.err(`Workspace not found: ${slug}`), 1;
+      const providedSlug = rest[1]?.trim().toLowerCase();
+      let selectedSlug: string | null = providedSlug ?? null;
+      if (!selectedSlug) {
+        const workspaces = await store.listWorkspaces();
+        selectedSlug = await runtimeDeps.selectWorkspaceSlug(workspaces);
+        if (!selectedSlug) return io.err('Workspace selection cancelled.'), 1;
+      }
+      const workspace = await store.getWorkspaceBySlug(selectedSlug);
+      if (!workspace) return io.err(`Workspace not found: ${selectedSlug}`), 1;
       setActiveWorkspaceSlug(workspace.slug);
       if (json) {
         io.out(JSON.stringify({ active: workspace.slug, workspace }, null, 2));

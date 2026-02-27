@@ -79,6 +79,9 @@ note ws ls
 # Create and switch
 note ws create Team Architecture
 note ws use team-architecture
+
+# Interactive switcher
+note ws use
 note ws current
 ```
 
