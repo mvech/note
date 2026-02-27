@@ -64,6 +64,12 @@ function runSqlite(dbPath: string, sql: string, jsonMode = false) {
   return result.stdout;
 }
 
+function tableExists(dbPath: string, tableName: string): boolean {
+  const sql = `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ${sqlString(tableName)};`;
+  const rows = readJsonRows(runSqlite(dbPath, sql, true), (row: { name: string }) => row.name);
+  return rows.length > 0;
+}
+
 function parseTagsCsv(csv: string | null | undefined): string[] {
   if (!csv) {
     return [];
@@ -177,10 +183,10 @@ export class SqliteNoteStore implements NoteStore {
         '  note_count INTEGER NOT NULL,',
         '  summary_text TEXT NOT NULL',
         ');',
-        'CREATE TABLE IF NOT EXISTS summary_notes (',
+        'CREATE TABLE IF NOT EXISTS summary_items (',
         '  summary_id TEXT NOT NULL,',
-        '  note_id TEXT NOT NULL,',
-        '  PRIMARY KEY (summary_id, note_id)',
+        '  item_id TEXT NOT NULL,',
+        '  PRIMARY KEY (summary_id, item_id)',
         ');',
         'CREATE INDEX IF NOT EXISTS idx_summaries_created_at ON summaries(created_at DESC);',
         'CREATE TABLE IF NOT EXISTS theme_runs (',
@@ -195,14 +201,30 @@ export class SqliteNoteStore implements NoteStore {
         '  themes_json TEXT NOT NULL,',
         '  raw_output TEXT NOT NULL',
         ');',
-        'CREATE TABLE IF NOT EXISTS theme_run_notes (',
+        'CREATE TABLE IF NOT EXISTS theme_run_items (',
         '  theme_run_id TEXT NOT NULL,',
-        '  note_id TEXT NOT NULL,',
-        '  PRIMARY KEY (theme_run_id, note_id)',
+        '  item_id TEXT NOT NULL,',
+        '  PRIMARY KEY (theme_run_id, item_id)',
         ');',
         'CREATE INDEX IF NOT EXISTS idx_theme_runs_created_at ON theme_runs(created_at DESC);'
       ].join('\n')
     );
+
+    // One-time compatibility migration from old link-table naming.
+    const migrateStatements: string[] = [];
+    if (tableExists(this.dbPath, 'summary_notes')) {
+      migrateStatements.push(
+        `INSERT OR IGNORE INTO summary_items (summary_id, item_id) SELECT summary_id, note_id FROM summary_notes;`
+      );
+    }
+    if (tableExists(this.dbPath, 'theme_run_notes')) {
+      migrateStatements.push(
+        `INSERT OR IGNORE INTO theme_run_items (theme_run_id, item_id) SELECT theme_run_id, note_id FROM theme_run_notes;`
+      );
+    }
+    if (migrateStatements.length > 0) {
+      runSqlite(this.dbPath, ['BEGIN;', ...migrateStatements, 'COMMIT;'].join('\n'));
+    }
 
     this.initialized = true;
   }
@@ -308,8 +330,8 @@ export class SqliteNoteStore implements NoteStore {
     const statements = [
       'BEGIN;',
       `DELETE FROM item_tags WHERE item_id = ${sqlString(id)};`,
-      `DELETE FROM summary_notes WHERE note_id = ${sqlString(id)};`,
-      `DELETE FROM theme_run_notes WHERE note_id = ${sqlString(id)};`,
+      `DELETE FROM summary_items WHERE item_id = ${sqlString(id)};`,
+      `DELETE FROM theme_run_items WHERE item_id = ${sqlString(id)};`,
       `DELETE FROM items WHERE id = ${sqlString(id)};`,
       'COMMIT;'
     ];
@@ -354,7 +376,7 @@ export class SqliteNoteStore implements NoteStore {
       )}, ${sqlNullable(input.sinceWindow)}, ${sqlNullable(input.kindFilter)}, ${sqlNullable(input.preset)}, ${input.noteIds.length}, ${sqlString(
         input.summaryText
       )});`,
-      ...input.noteIds.map((noteId) => `INSERT INTO summary_notes (summary_id, note_id) VALUES (${sqlString(id)}, ${sqlString(noteId)});`),
+      ...input.noteIds.map((noteId) => `INSERT INTO summary_items (summary_id, item_id) VALUES (${sqlString(id)}, ${sqlString(noteId)});`),
       'COMMIT;'
     ];
     runSqlite(this.dbPath, statements.join('\n'));
@@ -399,8 +421,8 @@ export class SqliteNoteStore implements NoteStore {
   }
 
   private async getNotesForSummary(summaryId: string): Promise<NoteRecord[]> {
-    const linkSql = `SELECT note_id FROM summary_notes WHERE summary_id = ${sqlString(summaryId)};`;
-    const linked = readJsonRows(runSqlite(this.dbPath, linkSql, true), (row: { note_id: string }) => row.note_id);
+    const linkSql = `SELECT item_id FROM summary_items WHERE summary_id = ${sqlString(summaryId)};`;
+    const linked = readJsonRows(runSqlite(this.dbPath, linkSql, true), (row: { item_id: string }) => row.item_id);
     if (linked.length === 0) return [];
 
     const itemNotes = (await this.listItems())
@@ -444,7 +466,7 @@ export class SqliteNoteStore implements NoteStore {
       )}, ${sqlNullable(input.sinceWindow)}, ${sqlNullable(input.kindFilter)}, ${input.noteIds.length}, ${sqlString(themesSerialized)}, ${sqlString(
         input.rawOutput
       )});`,
-      ...input.noteIds.map((noteId) => `INSERT INTO theme_run_notes (theme_run_id, note_id) VALUES (${sqlString(id)}, ${sqlString(noteId)});`),
+      ...input.noteIds.map((noteId) => `INSERT INTO theme_run_items (theme_run_id, item_id) VALUES (${sqlString(id)}, ${sqlString(noteId)});`),
       'COMMIT;'
     ];
     runSqlite(this.dbPath, statements.join('\n'));

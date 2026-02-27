@@ -268,6 +268,37 @@ test('summarize --save persists summary and supports summaries/summary retrieval
   });
 });
 
+test('legacy summary_notes links are migrated to summary_items automatically', async () => {
+  await withTempStore(async (storePath) => {
+    const now = new Date().toISOString();
+    const sql = [
+      'PRAGMA journal_mode=WAL;',
+      'CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NULL, content TEXT NOT NULL, source_type TEXT NOT NULL, source_uri TEXT NULL, metadata_json TEXT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);',
+      'CREATE TABLE IF NOT EXISTS item_tags (item_id TEXT NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (item_id, tag));',
+      'CREATE TABLE IF NOT EXISTS summaries (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, query_text TEXT NULL, since_window TEXT NULL, kind_filter TEXT NULL, preset TEXT NULL, note_count INTEGER NOT NULL, summary_text TEXT NOT NULL);',
+      'CREATE TABLE IF NOT EXISTS summary_notes (summary_id TEXT NOT NULL, note_id TEXT NOT NULL, PRIMARY KEY (summary_id, note_id));',
+      `INSERT INTO items (id, kind, title, content, source_type, source_uri, metadata_json, created_at, updated_at) VALUES ('item-note-1', 'note', NULL, 'Legacy linked note #infra', 'cli', NULL, NULL, '${now}', '${now}');`,
+      "INSERT INTO item_tags (item_id, tag) VALUES ('item-note-1', 'infra');",
+      `INSERT INTO summaries (id, created_at, provider, model, query_text, since_window, kind_filter, preset, note_count, summary_text) VALUES ('sum-legacy-1', '${now}', 'ollama', 'test-model', '#infra', NULL, 'note', 'summary', 1, 'Legacy summary text');`,
+      "INSERT INTO summary_notes (summary_id, note_id) VALUES ('sum-legacy-1', 'item-note-1');"
+    ].join('\n');
+    const seeded = spawnSync('sqlite3', ['-cmd', '.timeout 2000', storePath, sql], { encoding: 'utf8' });
+    assert.equal(seeded.status, 0, seeded.stderr);
+
+    const io = createIo();
+    const code = await runCli(['summary', 'sum-legacy-1', '--json'], io.io);
+    assert.equal(code, 0);
+    const parsed = JSON.parse(io.out.join('\n')) as {
+      summary: { id: string };
+      notes: Array<{ id: string; rawText: string }>;
+    };
+    assert.equal(parsed.summary.id, 'sum-legacy-1');
+    assert.equal(parsed.notes.length, 1);
+    assert.equal(parsed.notes[0]?.id, 'item-note-1');
+    assert.match(parsed.notes[0]?.rawText ?? '', /Legacy linked note/);
+  });
+});
+
 test('themes --save accepts fenced JSON output and persists theme run', async () => {
   await withTempStore(async () => {
     await runCli(['Investigate', 'latency', '#infra', '#question'], createIo().io);

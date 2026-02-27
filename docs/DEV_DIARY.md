@@ -459,3 +459,26 @@ Agent-facing log of work performed, decisions made, and rationale.
 - `npm run typecheck --workspace @docwiz/notes-cli` passed
 - `npm run lint --workspace @docwiz/notes-cli` passed
 - `npm run test --workspace @docwiz/notes-cli` passed (28 tests)
+
+## 2026-02-26 - Rename Link Tables to Item Terminology
+
+### Tasks
+
+- Renamed summary/theme link storage to item terminology in active schema:
+  - `summary_notes(note_id)` -> `summary_items(item_id)`
+  - `theme_run_notes(note_id)` -> `theme_run_items(item_id)`
+- Updated all write/delete/read paths in the SQLite store to use new table/column names.
+- Added init-time compatibility migration:
+  - if old tables exist, link rows are copied into new tables with `INSERT OR IGNORE`.
+- Added integration coverage that seeds legacy `summary_notes` and verifies `note summary` resolves linked notes after automatic migration.
+- Updated README storage notes.
+
+### Decisions
+
+- Keep migration non-destructive (copy-only) and idempotent; do not drop old tables automatically during init.
+- Keep `noteIds` naming in API payloads for now to avoid larger interface churn; these represent note-like item IDs.
+
+### Test Results
+
+- `npm run check` passed (`dev-check passed`)
+- Includes integration validation for automatic migration from legacy `summary_notes` link rows.

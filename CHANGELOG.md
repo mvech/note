@@ -22,3 +22,4 @@ This changelog is for human-readable summaries of changes landed on `develop`.
 - Extended `note edit` and `note rm` to work consistently across all item types (notes and imported documents).
 - Removed legacy `notes` table migration compatibility (`note migrate notes-to-items`) and old note-table code paths now that active data is fully item-backed.
 - Fixed LLM filtering UX so `note summarize`/`note themes` now accept item kinds (for example `--kind document`) instead of only note sub-kinds.
+- Renamed summary/theme link storage to item terminology (`summary_items`, `theme_run_items`) and added automatic startup migration from the previous link-table names.
