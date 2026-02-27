@@ -609,3 +609,25 @@ Agent-facing log of work performed, decisions made, and rationale.
 ### Test Results
 
 - `npm run check` passed (`dev-check passed`)
+
+## 2026-02-26 - Workspace Interactive Selector (`note ws use`)
+
+### Tasks
+
+- Added interactive workspace selection when running `note ws use` without a slug.
+- Kept existing explicit flow unchanged:
+  - `note ws use <workspace-slug>`
+- Added dependency-injected integration coverage for non-TTY-safe testing of interactive selection logic.
+- Updated README workspace usage examples.
+
+### Decisions
+
+- Implemented a dependency-light numbered selector (readline prompt) instead of a heavier arrow-key UI dependency.
+- In non-interactive contexts or canceled selection, return a clear cancellation error instead of guessing.
+
+### Test Results
+
+- `npm run typecheck --workspace @docwiz/notes-cli` passed
+- `npm run lint --workspace @docwiz/notes-cli` passed
+- `npm run test --workspace @docwiz/notes-cli` passed (33 tests)
+- `npm run check` passed (`dev-check passed`)
