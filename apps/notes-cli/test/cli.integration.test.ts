@@ -858,6 +858,112 @@ test('import md skips duplicates by source_uri + file hash and imports changed f
   });
 });
 
+test('note links resolves markdown path links and reports backlinks', async () => {
+  await withTempStore(async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'docwiz-links-path-'));
+    await fs.writeFile(path.join(dir, 'source.md'), '# Source\nSee [target](./target.md#decision).\n', 'utf8');
+    await fs.writeFile(path.join(dir, 'target.md'), '# Target {#decision}\nBody.\n', 'utf8');
+    try {
+      const importedIo = createIo();
+      const importedCode = await runCli(['import', 'md', dir, '--json'], importedIo.io);
+      assert.equal(importedCode, 0);
+      const imported = JSON.parse(importedIo.out.join('\n')) as {
+        items: Array<{ id: string; title: string | null; sourceUri: string | null }>;
+      };
+      const target = imported.items.find((item) => item.sourceUri?.endsWith('/target.md'));
+      assert.ok(target);
+
+      const linksIo = createIo();
+      const linksCode = await runCli(['links', target!.id, '--json'], linksIo.io);
+      assert.equal(linksCode, 0);
+      const links = JSON.parse(linksIo.out.join('\n')) as {
+        item: { id: string };
+        outboundLinks: Array<{ rawTarget: string; resolvedItemId: string | null }>;
+        backlinks: Array<{ sourceItemId: string; rawTarget: string }>;
+      };
+      assert.equal(links.item.id, target!.id);
+      assert.equal(links.backlinks.length, 1);
+      assert.equal(links.backlinks[0]?.rawTarget, './target.md#decision');
+      assert.equal(links.outboundLinks.length, 0);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+test('note links resolves note:// references after edit and emits stable json shape', async () => {
+  await withTempStore(async () => {
+    const itemA = createIo();
+    await runCli(['Primary', 'item', '#infra'], itemA.io);
+    const idA = /Saved note ([^\s]+)/.exec(itemA.out[0] ?? '')?.[1];
+    assert.ok(idA);
+
+    const itemB = createIo();
+    await runCli(['Secondary', 'item', '#infra'], itemB.io);
+    const idB = /Saved note ([^\s]+)/.exec(itemB.out[0] ?? '')?.[1];
+    assert.ok(idB);
+
+    const editIo = createIo();
+    const editCode = await runCli(['edit', idB!], editIo.io, {
+      editTextInEditor: async () => `Secondary item update #infra\n\nSee [primary](note://${idA}#context).`
+    });
+    assert.equal(editCode, 0);
+
+    const linksIo = createIo();
+    const linksCode = await runCli(['links', idA!, '--json'], linksIo.io);
+    assert.equal(linksCode, 0);
+    const links = JSON.parse(linksIo.out.join('\n')) as {
+      item: { id: string };
+      outboundLinks: Array<unknown>;
+      backlinks: Array<{ sourceItemId: string; rawTarget: string; text: string | null }>;
+    };
+    assert.equal(links.item.id, idA);
+    assert.ok(Array.isArray(links.outboundLinks));
+    assert.ok(Array.isArray(links.backlinks));
+    assert.equal(links.backlinks.length, 1);
+    assert.equal(links.backlinks[0]?.sourceItemId, idB);
+    assert.equal(links.backlinks[0]?.rawTarget, `note://${idA}#context`);
+    assert.equal(links.backlinks[0]?.text, 'primary');
+  });
+});
+
+test('note links uses same id resolution semantics as show', async () => {
+  await withTempStore(async () => {
+    const importedIo = createIo();
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'docwiz-links-ambig-'));
+    await fs.writeFile(path.join(dir, 'a.md'), '# A\nA content\n', 'utf8');
+    await fs.writeFile(path.join(dir, 'b.md'), '# B\nB content\n', 'utf8');
+    try {
+      await runCli(['import', 'md', dir, '--json'], importedIo.io);
+      const parsed = JSON.parse(importedIo.out.join('\n')) as { items: Array<{ id: string }> };
+      assert.equal(parsed.items.length, 2);
+
+      const ids = parsed.items.map((item) => item.id);
+      let ambiguousPrefix: string | null = null;
+      for (let len = 1; len <= Math.min(ids[0]!.length, ids[1]!.length); len += 1) {
+        const candidate = ids[0]!.slice(0, len);
+        if (ids.filter((id) => id.startsWith(candidate)).length > 1) {
+          ambiguousPrefix = candidate;
+          break;
+        }
+      }
+      assert.ok(ambiguousPrefix);
+
+      const ambiguousIo = createIo();
+      const ambiguousCode = await runCli(['links', ambiguousPrefix!], ambiguousIo.io);
+      assert.equal(ambiguousCode, 1);
+      assert.match(ambiguousIo.err.join('\n'), /Ambiguous item id prefix/);
+
+      const missingIo = createIo();
+      const missingCode = await runCli(['links', 'does-not-exist'], missingIo.io);
+      assert.equal(missingCode, 1);
+      assert.match(missingIo.err.join('\n'), /Item not found/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 test('edit and rm work for imported document items', async () => {
   await withTempStore(async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'docwiz-item-edit-rm-'));
@@ -915,9 +1021,10 @@ test('bin wrapper captures piped stdin (no args and dash arg)', async () => {
   const binPath = path.resolve(testDir, '../bin/note.mjs');
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'docwiz-note-cli-bin-'));
   const storePath = path.join(dir, 'notes.sqlite');
+  const configPath = path.join(dir, 'config.json');
 
   try {
-    const env = { ...process.env, DOCWIZ_NOTE_STORE_PATH: storePath };
+    const env = { ...process.env, DOCWIZ_NOTE_STORE_PATH: storePath, DOCWIZ_NOTE_CONFIG_PATH: configPath };
 
     const pipedNoArgs = spawnSync(process.execPath, [binPath], {
       cwd: repoRoot,

@@ -2,6 +2,46 @@
 
 Agent-facing log of work performed, decisions made, and rationale.
 
+## 2026-02-28 - Markdown-First Knowledge Hub Indexing (Minimal UX v1)
+
+### Tasks
+
+- Created feature branch `codex/markdown-first-indexing-v1` from `develop`.
+- Added markdown indexing module for headings, links, and task list extraction.
+- Wired markdown indexing into:
+  - `note <text>` capture
+  - `note import md`
+  - `note edit`
+- Added link resolution for:
+  - `note://<item-id>#anchor`
+  - relative/absolute markdown path links against imported `sourceUri`
+- Added new command: `note links <id|prefix> [--json]`.
+- Added unit + integration tests for markdown indexing and link/backlink behavior.
+- Updated README and CHANGELOG to reflect markdown-first linking model and command usage.
+
+### Decisions
+
+- Kept UX minimal by adding exactly one new command (`note links`) while leaving existing `show/ls/find` behavior unchanged.
+- Stored markdown graph data in `items.metadata_json` under `markdownIndex` (versioned) to avoid schema/table expansion.
+- Re-resolved markdown links after each `import md` batch so references between files imported in the same run are captured.
+
+### Tradeoffs
+
+- Backlinks are currently computed at query-time by scanning workspace item metadata. This avoids migration complexity now, at the cost of linear scan overhead as item counts grow.
+- Markdown parsing uses resilient pattern-based extraction (no strict validation). This keeps capture/import fast and non-blocking but does not enforce template correctness.
+
+### Verification
+
+- Ran full gate:
+  - `npm run typecheck` ✅
+  - `npm run lint` ✅
+  - `npm run test` ✅
+  - `npm run build` ✅
+- Confirmed new integration scenarios:
+  - path-link backlinks across imported docs
+  - `note://` backlinks after edit
+  - `note links` ambiguity and not-found parity with `note show`
+
 ## 2026-02-25 - Process Rules + CLI Pivot Start
 
 ### Tasks
