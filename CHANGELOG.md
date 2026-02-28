@@ -4,6 +4,9 @@ This changelog is for human-readable summaries of changes landed on `develop`.
 
 ## Unreleased
 
+- Added markdown-first indexing for captured/imported/edited items (headings, links, and task checkboxes) with metadata persistence under `markdownIndex`.
+- Added `note links <id|prefix> [--json]` to inspect outbound references and workspace-local backlinks.
+- Added markdown link resolution for `note://<item-id>#anchor` and relative/absolute markdown file links based on imported `sourceUri`.
 - Hard-cleaned the repository after the CLI pivot by removing the legacy web frontend, API, worker, Docker, and infra migration stack.
 - Simplified the repo to a CLI-only workspace (`apps/notes-cli`) and removed legacy root scripts for web/API operations.
 - Rewrote `README.md` and `.env.example` around the CLI product and current LLM configuration flow.

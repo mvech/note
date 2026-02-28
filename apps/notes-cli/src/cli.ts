@@ -8,6 +8,7 @@ import { select } from '@inquirer/prompts';
 import { buildThemesPrompt } from './llm/prompt.js';
 import { createLlmClient } from './llm/index.js';
 import type { PromptPreset } from './llm/types.js';
+import { buildMarkdownIndex, getMarkdownIndexFromMetadata, mergeMarkdownIndexIntoMetadata, resolveMarkdownIndexLinks } from './markdown.js';
 import { extractTags, inferKindFromTags, parseCaptureInput } from './parser.js';
 import { createNoteStore } from './store.js';
 import { getActiveWorkspaceSlug, setActiveWorkspaceSlug } from './workspaces.js';
@@ -424,6 +425,12 @@ function collectMarkdownFiles(inputPath: string): string[] {
   return files.sort();
 }
 
+function buildIndexedMetadataJson(content: string, sourceUri: string | null, existingMetadataJson: string | null, workspaceItems: ItemRecord[]) {
+  const rawIndex = buildMarkdownIndex(content);
+  const resolvedIndex = resolveMarkdownIndexLinks(rawIndex, sourceUri, workspaceItems);
+  return mergeMarkdownIndexIntoMetadata(existingMetadataJson, resolvedIndex);
+}
+
 function parseThemesJson(text: string): ThemeItem[] | null {
   try {
     const normalized = text
@@ -456,6 +463,7 @@ function usage() {
     '  note ls [limit] [filters...] [--since Nd] [--kind K] [--archived|--all] [--long|--json]',
     '  note find <query> [--since Nd] [--kind K] [--archived|--all] [--long|--json]',
     '  note show [id|prefix] [--kind K] [--archived|--all] [--json]',
+    '  note links <id|prefix> [--json]',
     '  note mv [id|prefix] [--to <workspace-slug>] [--json]',
     '  note archive [id|prefix] [--json]',
     '  note unarchive [id|prefix] [--json]',
@@ -481,6 +489,7 @@ function usage() {
     '  note ws current',
     '  note mv --to default',
     '  note show',
+    '  note links abc123',
     '  note archive abc123',
     '  note ls --archived --json',
     '  note import md ./docs',
@@ -663,6 +672,83 @@ export async function runCli(
     return 0;
   }
 
+  if (first === 'links') {
+    let json = false;
+    const positional: string[] = [];
+    for (const token of rest) {
+      if (token === '--json') {
+        json = true;
+        continue;
+      }
+      positional.push(token);
+    }
+    if (positional.length !== 1) return io.err('Usage: note links <id|prefix> [--json]'), 1;
+    const requestedId = positional[0]!.trim();
+    const result = await store.getItemById(workspaceId, requestedId);
+    if (result.status === 'not_found') return io.err(`Item not found: ${requestedId}`), 1;
+    if (result.status === 'ambiguous') {
+      io.err(`Ambiguous item id prefix: ${requestedId}`);
+      result.matches.forEach((match) => io.err(`  ${formatItemLine(match)}`));
+      return 1;
+    }
+
+    const target = result.item;
+    const allItems = await store.listItems(workspaceId, 'all');
+    const outboundLinks = getMarkdownIndexFromMetadata(target.metadataJson)?.links ?? [];
+    const backlinks: Array<{ sourceItemId: string; sourceTitle: string | null; sourceKind: ItemKind; rawTarget: string; text: string | null }> = [];
+    for (const sourceItem of allItems) {
+      const index = getMarkdownIndexFromMetadata(sourceItem.metadataJson);
+      if (!index) continue;
+      for (const link of index.links) {
+        if (link.resolvedItemId === target.id) {
+          backlinks.push({
+            sourceItemId: sourceItem.id,
+            sourceTitle: sourceItem.title,
+            sourceKind: sourceItem.kind,
+            rawTarget: link.rawTarget,
+            text: link.text
+          });
+        }
+      }
+    }
+
+    if (json) {
+      io.out(
+        JSON.stringify(
+          {
+            item: target,
+            outboundLinks,
+            backlinks
+          },
+          null,
+          2
+        )
+      );
+      return 0;
+    }
+
+    io.out(`Item: ${target.id} | ${target.title ?? summarizeTextPreview(target.content)} | [${target.kind}]`);
+    io.out('Outbound links:');
+    if (outboundLinks.length === 0) {
+      io.out('- (none)');
+    } else {
+      for (const link of outboundLinks) {
+        const resolved = link.resolvedItemId ? `${link.resolvedItemId}${link.resolvedAnchor ? `#${link.resolvedAnchor}` : ''}` : 'unresolved';
+        const text = link.text ? `"${link.text}" ` : '';
+        io.out(`- [${link.kind}] ${text}${link.rawTarget} -> ${resolved}`);
+      }
+    }
+    io.out('Backlinks:');
+    if (backlinks.length === 0) {
+      io.out('- (none)');
+    } else {
+      for (const backlink of backlinks) {
+        io.out(`- ${backlink.sourceItemId} | [${backlink.sourceKind}] ${backlink.sourceTitle ?? '(untitled)'} via ${backlink.rawTarget}`);
+      }
+    }
+    return 0;
+  }
+
   if (first === 'mv') {
     let json = false;
     let targetSlug: string | null = null;
@@ -814,6 +900,7 @@ export async function runCli(
     }
 
     const existingItems = await store.listItems(workspaceId);
+    const workspaceItemsForResolution = await store.listItems(workspaceId, 'all');
     const imported: ItemRecord[] = [];
     const skipped: Array<{ path: string; reason: string; existingItemId: string | null }> = [];
     for (const file of files) {
@@ -831,6 +918,8 @@ export async function runCli(
       }
       const tags = extractTags(content);
       const title = firstMarkdownHeadingTitle(content);
+      const metadataWithHash = JSON.stringify({ fileHashSha256 });
+      const metadataJson = buildIndexedMetadataJson(content, file, metadataWithHash, workspaceItemsForResolution);
       const item = await store.addItem({
         workspaceId,
         kind: 'document',
@@ -838,11 +927,28 @@ export async function runCli(
         content,
         sourceType: 'import_md',
         sourceUri: file,
-        metadataJson: JSON.stringify({ fileHashSha256 }),
+        metadataJson,
         tags
       });
       existingItems.unshift(item);
+      workspaceItemsForResolution.unshift(item);
       imported.push(item);
+    }
+
+    // Re-resolve links once all files in this import run exist in the workspace.
+    if (imported.length > 0) {
+      const latestWorkspaceItems = await store.listItems(workspaceId, 'all');
+      for (let index = 0; index < imported.length; index += 1) {
+        const item = imported[index];
+        const metadataJson = buildIndexedMetadataJson(item.content, item.sourceUri, item.metadataJson, latestWorkspaceItems);
+        const updated = await store.updateItem(workspaceId, item.id, {
+          title: item.title,
+          content: item.content,
+          metadataJson,
+          tags: item.tags
+        });
+        imported[index] = updated;
+      }
     }
 
     if (json) {
@@ -905,10 +1011,18 @@ export async function runCli(
       return 0;
     }
 
+    const workspaceItemsForResolution = await store.listItems(workspaceId, 'all');
+    const metadataJson = buildIndexedMetadataJson(
+      parsedEdited.rawText,
+      result.item.sourceUri,
+      result.item.metadataJson,
+      workspaceItemsForResolution
+    );
+
     const updated = await store.updateItem(workspaceId, result.item.id, {
       title: firstMarkdownHeadingTitle(parsedEdited.rawText),
       content: parsedEdited.rawText,
-      metadataJson: result.item.metadataJson,
+      metadataJson,
       tags: parsedEdited.tags
     });
     if (updated.kind === 'note') {
@@ -1160,6 +1274,8 @@ export async function runCli(
   if (!rawInput) return io.err('Missing note text.'), 1;
   const parsedInput = parseCaptureInput(rawInput);
   if (!parsedInput.rawText) return io.err('Missing note text.'), 1;
+  const workspaceItemsForResolution = await store.listItems(workspaceId, 'all');
+  const metadataJson = buildIndexedMetadataJson(parsedInput.rawText, null, null, workspaceItemsForResolution);
   const noteItem = await store.addItem({
     workspaceId,
     kind: 'note',
@@ -1167,7 +1283,7 @@ export async function runCli(
     content: parsedInput.rawText,
     sourceType: 'cli',
     sourceUri: null,
-    metadataJson: null,
+    metadataJson,
     tags: parsedInput.tags
   });
   const note = itemToNoteRecord(noteItem);

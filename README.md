@@ -106,6 +106,7 @@ note ls --kind reminder --long
 note find aws #infra --json
 note show <id-or-prefix>
 note show                      # interactive picker
+note links <id-or-prefix>
 note archive <id-or-prefix>
 note archive                   # interactive picker
 note unarchive <id-or-prefix>
@@ -128,6 +129,35 @@ note ls --kind document
 note ls --kind document --json
 note find #architecture decision --kind document
 note show <item-id-or-prefix>
+note links <item-id-or-prefix>
+```
+
+Markdown-first knowledge model:
+
+- `note`, `note import md`, and `note edit` index markdown structure into item metadata.
+- Indexed structures:
+  - headings (including explicit heading IDs like `{#decision-1}`)
+  - links (`note://<item-id>#anchor`, relative/absolute markdown paths, local anchors, URLs)
+  - task list checkboxes (`- [ ]` / `- [x]`)
+- Use `note links <id|prefix>` to inspect:
+  - outbound references from that item
+  - backlinks from other items in the same workspace
+
+Markdown reference example:
+
+```md
+# Decision: Event Sourcing {#dec-2026-02-28-es}
+
+## Context
+See [latency doc](./latency.md#tradeoffs).
+
+## References
+- [Existing item](note://<item-id>#context)
+- [Local section](#context)
+
+## Checklist
+- [ ] Validate migration strategy
+- [x] Capture tradeoffs
 ```
 
 Archive behavior:
