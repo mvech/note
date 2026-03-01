@@ -4,6 +4,8 @@ This changelog is for human-readable summaries of changes landed on `develop`.
 
 ## Unreleased
 
+- Added `CLAUDE.md` with development commands, architecture overview, and git workflow summary for Claude Code sessions.
+
 - Added markdown-first indexing for captured/imported/edited items (headings, links, and task checkboxes) with metadata persistence under `markdownIndex`.
 - Added `note links <id|prefix> [--json]` to inspect outbound references and workspace-local backlinks.
 - Added markdown link resolution for `note://<item-id>#anchor` and relative/absolute markdown file links based on imported `sourceUri`.
